@@ -16,14 +16,14 @@ const sem = (k, dark) => SEMANTIC[k][dark ? "dark" : "light"];
 // 7 fixed error-category colors + an "other" catch-all. `match` maps the
 // skill's free-form RunRecord category names back to a stable color.
 const CATS = [
-  { key: "variantD",   name: "变体 D",          color: "#4f86e0", match: /变体\s*d|variant\s*d/i },
-  { key: "truncation", name: "Provider 硬截断", color: "#8a78d6", match: /硬截断|截断|truncat/i },
-  { key: "curly",      name: "Curly quote",     color: "#3fa9bd", match: /curly|弯引号|花引号/i },
-  { key: "filter",     name: "Content filter",  color: "#cf83c0", match: /content\s*filter|内容过滤|内容审查|filter/i },
-  { key: "empty",      name: "空响应",          color: "#6c7a93", match: /空响应|empty/i },
-  { key: "benign",     name: "良性短回复",      color: "#c2a04f", match: /良性|短回复|benign/i },
-  { key: "storykey",   name: "story 错键",      color: "#dd7059", match: /错键|story.?key|reply.?newsummary/i },
-  { key: "other",      name: "其他",            color: "#9aa0aa", match: /.*/ },
+  { key: "variantD",   name: "Variant D",           color: "#4f86e0", match: /变体\s*d|variant\s*d/i },
+  { key: "truncation", name: "Provider truncation",  color: "#8a78d6", match: /硬截断|截断|truncat/i },
+  { key: "curly",      name: "Curly quote",          color: "#3fa9bd", match: /curly|弯引号|花引号/i },
+  { key: "filter",     name: "Content filter",       color: "#cf83c0", match: /content\s*filter|内容过滤|内容审查|filter/i },
+  { key: "empty",      name: "Empty response",       color: "#6c7a93", match: /空响应|empty/i },
+  { key: "benign",     name: "Benign short reply",   color: "#c2a04f", match: /良性|短回复|benign/i },
+  { key: "storykey",   name: "Story wrong-key",      color: "#dd7059", match: /错键|story.?key|reply.?newsummary/i },
+  { key: "other",      name: "Other",                color: "#9aa0aa", match: /.*/ },
 ];
 const catFor = (name) => CATS.find((c) => c.match.test(name || "")) || CATS[CATS.length - 1];
 

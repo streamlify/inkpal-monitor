@@ -1,6 +1,6 @@
 // app.js — Super Monitor dashboard logic. Loads RunRecord / WatchSession JSON
 // from the tool's local server (falls back to in-memory sample data for dev),
-// maps to chart shapes, renders the 趋势监控 + 部署观察 views. No framework.
+// maps to chart shapes, renders the Trends + Deploy Watch views. No framework.
 
 /* ------------------------------- DOM helper ------------------------------ */
 function h(tag, attrs, ...kids) {
@@ -201,11 +201,11 @@ function attentionPanel(latest) {
     const total = latest ? (latest.errorCategories || []).reduce((a, c) => a + (c.count || 0), 0) : 0;
     return h("div", { class: "attn ok" },
       h("span", { class: "badge", html: '<svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M3.5 8.5l3 3 6-7" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>' }),
-      h("div", {}, h("div", { class: "title" }, "全部正常"),
-        h("div", { class: "sub" }, `最近一次运行无需关注项 · ERROR ${total} 条已分类`)));
+      h("div", {}, h("div", { class: "title" }, "All clear"),
+        h("div", { class: "sub" }, `Latest run · no attention items · ${total} ERROR classified`)));
   }
   return h("div", { class: "attn bad" },
-    h("div", { class: "head" }, h("span", { class: "badge" }, "!"), h("span", { class: "title" }, `${items.length} 项需关注`)),
+    h("div", { class: "head" }, h("span", { class: "badge" }, "!"), h("span", { class: "title" }, `${items.length} need attention`)),
     h("div", {}, items.map((it) => {
       const txt = typeof it === "string" ? it : it.text;
       return h("div", { class: "item" }, h("span", { class: "pip", style: `background:var(--attention)` }), h("span", { class: "txt" }, txt));
@@ -224,21 +224,21 @@ function statusBadge(s) {
   const [tone, label] = map[s] || map.ok;
   return h("span", { class: "badge-status", style: `color:var(--${tone})` }, h("span", { class: "d", style: `background:var(--${tone})` }), label);
 }
-const triggerLabel = { scheduled: "定时", manual: "手动", catchup: "补跑" };
+const triggerLabel = { scheduled: "scheduled", manual: "manual", catchup: "catchup" };
 
 /* -------- copy-id (§6.1) -------- */
 function copyButtons(id) {
-  const prompt = `InkPal 监控报告 ${id}，我想问：`;
+  const prompt = `InkPal Monitor report ${id} — I want to ask: `;
   const mk = (label, text, primary) => h("button", { class: "btn" + (primary ? " primary" : ""), onclick: (e) => {
-    navigator.clipboard.writeText(text).then(() => { const b = e.target; const o = b.textContent; b.textContent = "已复制 ✓"; b.classList.add("copied"); setTimeout(() => { b.textContent = o; b.classList.remove("copied"); }, 1400); });
+    navigator.clipboard.writeText(text).then(() => { const b = e.target; const o = b.textContent; b.textContent = "Copied ✓"; b.classList.add("copied"); setTimeout(() => { b.textContent = o; b.classList.remove("copied"); }, 1400); });
   } }, label);
   return h("div", { class: "copy-row" },
-    mk("复制追问 prompt", prompt, true),
-    mk("仅复制 id", id, false),
-    h("span", { class: "hint", style: "align-self:center;color:var(--faint);font-size:11.5px" }, "贴回 Claude Code 会话继续问这份报告"));
+    mk("Copy follow-up prompt", prompt, true),
+    mk("Copy id only", id, false),
+    h("span", { class: "hint", style: "align-self:center;color:var(--faint);font-size:11.5px" }, "paste into a Claude Code session to ask about this report"));
 }
 
-/* ============================ 趋势监控 view ============================== */
+/* ============================ Trends view ============================== */
 function renderTrend() {
   const runsAll = state.runs.slice().sort((a, b) => (a.id < b.id ? -1 : 1));
   const days = buildCalendarDays(runsAll, state.range);
@@ -261,27 +261,27 @@ function renderTrend() {
   return h("div", { class: "stack" },
     attentionPanel(latest),
     h("div", { class: "tiles" },
-      tile(`ERROR (${(latest.window && latest.window.hours) || 24}h)`, (latest.errorCategories || []).reduce((a, c) => a + (c.count || 0), 0), null, "最近一次", null),
-      tile("p95 延迟", fmt2(ld.latency.p95), "s", `p99 ${fmt2(ld.latency.p99)}s`, null),
-      tile("Slow Stream", ld.latency.slow, "起", ld.latency.slow > 10 ? "异常尖刺" : "正常", ld.latency.slow > 10 ? "attention" : null),
-      tile("客户端异常", clientExTotal == null ? "—" : clientExTotal, clientExTotal == null ? null : "起", clientExTotal == null ? "GA4 跳过" : "story_parse 等", null)),
-    card("错误趋势", "按日 · count，缺数据日斜纹标记", "01", null,
+      tile(`ERROR (${(latest.window && latest.window.hours) || 24}h)`, (latest.errorCategories || []).reduce((a, c) => a + (c.count || 0), 0), null, "latest", null),
+      tile("p95 latency", fmt2(ld.latency.p95), "s", `p99 ${fmt2(ld.latency.p99)}s`, null),
+      tile("Slow Stream", ld.latency.slow, " evts", ld.latency.slow > 10 ? "spike" : "normal", ld.latency.slow > 10 ? "attention" : null),
+      tile("Client exceptions", clientExTotal == null ? "—" : clientExTotal, clientExTotal == null ? null : " evts", clientExTotal == null ? "GA4 skipped" : "story_parse etc.", null)),
+    card("Error trend", "by day · count; hatched = missing day", "01", null,
       svgBox(stackedErrorChart(days, dark(), W, 210)),
       legend(CATS.map((c) => ({ color: c.color, label: c.name })))),
     h("div", { class: "grid2" },
-      card("延迟 + Slow Stream", "p50 / p95 / p99 · 秒", "02", null,
+      card("Latency + Slow Stream", "p50 / p95 / p99 · seconds", "02", null,
         svgBox(latencyChart(days, dark(), half, 196)),
         legend([{ color: dark() ? "#5fb0ff" : "#2f7fe0", label: "p50", line: 1 }, { color: dark() ? "#e8973a" : "#c47619", label: "p95", line: 1 }, { color: dark() ? "#ff7d6e" : "#e0584c", label: "p99", line: 1 }])),
-      card("客户端事件 (GA4)", "exception_* 各 family", "03", null,
-        series.length ? svgBox(ga4LineChart(days, series, dark(), half, 196)) : h("div", { class: "hint", style: "padding:20px 0;color:var(--faint)" }, "无 GA4 数据"),
+      card("Client events (GA4)", "exception_* families", "03", null,
+        series.length ? svgBox(ga4LineChart(days, series, dark(), half, 196)) : h("div", { class: "hint", style: "padding:20px 0;color:var(--faint)" }, "No GA4 data"),
         series.length && legend(series.map((s) => ({ color: s.color, label: s.label, line: 1 }))))),
     h("div", { class: "grid2" },
-      card("time_to_firstChar 分桶", "最近一次 run", "04", null,
-        buckets.length ? svgBox(hbarBuckets(buckets, dark(), half, "#4f86e0")) : h("div", { class: "hint", style: "padding:20px 0;color:var(--faint)" }, "本次窗口无 GA4")),
-      card("fixer 健康", "触发计数趋势", "05", null,
+      card("time_to_firstChar buckets", "latest run", "04", null,
+        buckets.length ? svgBox(hbarBuckets(buckets, dark(), half, "#4f86e0")) : h("div", { class: "hint", style: "padding:20px 0;color:var(--faint)" }, "No GA4 for this window")),
+      card("fixer health", "trigger count trend", "05", null,
         svgBox(fixerChart(days, dark(), half, 120)),
         legend([{ color: "#4f86e0", label: "Unescaped", line: 1 }, { color: "#3fa9bd", label: "Curly", line: 1 }, { color: dark() ? "#5a5e68" : "#c4c7cf", label: "PASSTHROUGH", line: 1 }]))),
-    card("运行历史", "点击查看完整报告", "06", null, runHistory(runsAll)));
+    card("Run history", "click a row for the full report", "06", null, runHistory(runsAll)));
 }
 
 function runHistory(runsAll) {
@@ -295,19 +295,19 @@ function runHistory(runsAll) {
       h("td", {}, (r.window && r.window.hours || 24) + "h"),
       h("td", {}, h("span", { class: "badge-trigger" }, triggerLabel[r.trigger] || r.trigger)),
       h("td", {}, statusBadge(r.status)),
-      h("td", { class: "mono", style: "text-align:right" }, r.status === "partial" ? "部分" : errs),
+      h("td", { class: "mono", style: "text-align:right" }, r.status === "partial" ? "partial" : errs),
       h("td", { style: "text-align:right;font-weight:600;color:" + (attn ? "var(--attention)" : "var(--faint)") }, attn || "0")));
   });
   return h("table", {},
-    h("thead", {}, h("tr", {}, ["时间", "窗口", "来源", "状态", "ERROR", "需关注"].map((t, i) =>
+    h("thead", {}, h("tr", {}, ["Time", "Window", "Trigger", "Status", "ERROR", "Attention"].map((t, i) =>
       h("th", { style: i >= 4 ? "text-align:right" : "" }, t)))), tb);
 }
 
 function emptyState() {
   return h("div", { class: "card" }, h("div", { class: "empty" },
     h("div", { class: "ic", html: '<svg width="30" height="30" viewBox="0 0 26 26" fill="none"><path d="M4 14.5h4l2.2-6 3.4 11 2.6-8 1.8 3h4" stroke="var(--sub)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>' }),
-    h("h2", {}, "还没有运行记录"),
-    h("p", {}, "菜单栏工具会每天定时分析过去 24h 的生产日志并写入数据目录。也可以在菜单栏点「立即分析」，或在 server 仓库手动跑 inkpal-error-analysis skill。")));
+    h("h2", {}, "No runs yet"),
+    h("p", {}, "The menu bar tool runs a daily analysis of the last 24h of production logs. You can also click 'Analyze now' in the menu bar, or run the inkpal-error-analysis skill manually in the server repo.")));
 }
 
 /* --------------------------- run detail (modal) -------------------------- */
@@ -322,23 +322,23 @@ function openRunDetail(r) {
       h("td", { class: "mono", style: "text-align:right;color:var(--sub)" }, c.ratePerHour),
       h("td", { style: "color:var(--sub)" }, (trendGlyph[c.trend] || "") + " " + c.trend),
       h("td", { style: "color:var(--sub)" }, c.userImpact || ""),
-      h("td", { style: `text-align:right;font-weight:600;font-size:11px;color:${col}` }, c.verdict === "needs_attention" ? "需关注" : c.verdict === "resolved" ? "resolved" : "stable"));
+      h("td", { style: `text-align:right;font-weight:600;font-size:11px;color:${col}` }, c.verdict === "needs_attention" ? "attention" : c.verdict === "resolved" ? "resolved" : "stable"));
   });
   const slow = lat.slowestLane;
   const body = h("div", { class: "mbody" },
-    h("div", { class: "subh" }, h("span", { class: "n mono" }, "①"), "错误分类"),
-    h("table", {}, h("thead", {}, h("tr", {}, ["类别", "count", "/h", "趋势", "用户体验影响", "判定"].map((t, i) =>
+    h("div", { class: "subh" }, h("span", { class: "n mono" }, "①"), "Classification"),
+    h("table", {}, h("thead", {}, h("tr", {}, ["Category", "count", "/h", "trend", "user impact", "verdict"].map((t, i) =>
       h("th", { style: i === 1 || i === 2 || i === 5 ? "text-align:right" : "" }, t)))), h("tbody", {}, rows)),
-    h("div", { class: "subh" }, h("span", { class: "n mono" }, "②"), "需关注"),
+    h("div", { class: "subh" }, h("span", { class: "n mono" }, "②"), "Attention"),
     (r.attentionItems || []).length
       ? h("ul", { style: "margin:0;padding-left:18px;font-size:12.5px;line-height:1.7" }, r.attentionItems.map((t) => h("li", {}, typeof t === "string" ? t : t.text)))
-      : h("div", { class: "hint", style: "color:var(--faint)" }, "无"),
-    h("div", { class: "subh" }, h("span", { class: "n mono" }, "③"), "延迟"),
+      : h("div", { class: "hint", style: "color:var(--faint)" }, "none"),
+    h("div", { class: "subh" }, h("span", { class: "n mono" }, "③"), "Latency"),
     h("p", { style: "font-size:12.5px;margin:0;line-height:1.65" },
-      `p50 ${fmt2(lat.p50s)}s / p95 ${fmt2(lat.p95s)}s / p99 ${fmt2(lat.p99s)}s · Slow Stream ${lat.slowStreamCount ?? 0} 起。`,
-      slow ? ` 最慢 lane ` : "", slow ? h("code", {}, `${slow.model} / ${slow.provider} @ ${slow.tps} TPS, ${slow.durationS}s`) : "",
+      `p50 ${fmt2(lat.p50s)}s / p95 ${fmt2(lat.p95s)}s / p99 ${fmt2(lat.p99s)}s · Slow Stream ${lat.slowStreamCount ?? 0}.`,
+      slow ? ` slowest lane ` : "", slow ? h("code", {}, `${slow.model} / ${slow.provider} @ ${slow.tps} TPS, ${slow.durationS}s`) : "",
       lat.reading ? h("div", { style: "color:var(--sub);margin-top:4px" }, lat.reading) : ""),
-    h("div", { class: "subh" }, h("span", { class: "n mono" }, "④"), "与上期对比"),
+    h("div", { class: "subh" }, h("span", { class: "n mono" }, "④"), "vs. previous"),
     h("p", { style: "font-size:12.5px;color:var(--sub);margin:0;line-height:1.65" }, r.comparisonNote || "—"),
     copyButtons(r.id));
   showModal(`${r.id.slice(0, 10)} · ${(r.window && r.window.hours) || 24}h 报告`,
@@ -358,11 +358,11 @@ function showModal(title, metaRow, body) {
   document.body.append(overlay);
 }
 
-/* ============================ 部署观察 view ============================== */
+/* ============================ Deploy Watch view ============================== */
 function renderDeploy() {
   if (!state.watch.length) return h("div", { class: "card" }, h("div", { class: "empty" },
-    h("h2", {}, "没有部署观察会话"),
-    h("p", {}, "在菜单栏点「开始部署观察」并选择 revision，工具会按 +5m/+10m/+30m/+1h/+4h 检查点跑 deploy-watch，结果显示在这里。")));
+    h("h2", {}, "No deploy-watch sessions"),
+    h("p", {}, "Click 'Start deploy watch' in the menu bar and pick a revision; the tool runs deploy-watch at +5m/+10m/+30m/+1h/+4h checkpoints and shows results here.")));
   const sessions = state.watch.slice().sort((a, b) => (a.id < b.id ? 1 : -1));
   if (state.sel >= sessions.length) state.sel = 0;
   const cur = sessions[state.sel];
@@ -380,7 +380,7 @@ function deployDetail(s) {
       h("span", {}, f.text))));
   const tl = h("div", { class: "timeline" }, (s.checkpoints || []).map((cp) => {
     const hit = cp.focusHit || cp.newSignature || cp.verdict === "needs_attention";
-    const cats = (cp.categories || []).filter((c) => c.count).map((c) => `${c.name} ×${c.count}`).join("、") || "无新错误";
+    const cats = (cp.categories || []).filter((c) => c.count).map((c) => `${c.name} ×${c.count}`).join(", ") || "no new errors";
     return h("div", { class: "cp" + (hit ? " hit" : "") },
       h("div", { class: "off mono" }, cp.offset),
       h("div", { class: "body" },
@@ -391,14 +391,14 @@ function deployDetail(s) {
     card(s.revision, dc.commitTitle || "", null,
       h("span", { class: "right" }, statusBadge(s.status)),
       h("div", { style: "font-size:12.5px;color:var(--sub);line-height:1.6" }, dc.summary || ""),
-      dc.gitHash && h("div", { class: "mono", style: "font-size:11px;color:var(--faint);margin-top:6px" }, "commit " + dc.gitHash + " · 部署于 " + (s.deployedAt || "").slice(0, 16).replace("T", " "))),
-    card("关注项 (watchFocus)", "Claude 据 diff 设定", null, null, focus),
-    card("检查点时间线", (s.schedule || []).join(" / "), null, null, tl),
+      dc.gitHash && h("div", { class: "mono", style: "font-size:11px;color:var(--faint);margin-top:6px" }, "commit " + dc.gitHash + " · deployed " + (s.deployedAt || "").slice(0, 16).replace("T", " "))),
+    card("Watch focus (watchFocus)", "set by Claude from the diff", null, null, focus),
+    card("Checkpoint timeline", (s.schedule || []).join(" / "), null, null, tl),
   ];
   if (s.finalVerdict) children.push(h("div", { class: "verdict-card " + (s.finalVerdict.overallStatus === "ok" ? "ok" : "bad") },
-    h("div", { style: "font-weight:650;color:var(--" + (s.finalVerdict.overallStatus === "ok" ? "ok" : "attention") + ")" }, s.finalVerdict.overallStatus === "ok" ? "✓ 部署稳定" : "⚠️ 需关注"),
+    h("div", { style: "font-weight:650;color:var(--" + (s.finalVerdict.overallStatus === "ok" ? "ok" : "attention") + ")" }, s.finalVerdict.overallStatus === "ok" ? "✓ Deploy stable" : "⚠️ Needs attention"),
     h("div", { style: "font-size:12.5px;color:var(--sub);margin-top:4px;line-height:1.55" }, s.finalVerdict.text)));
-  else children.push(h("div", { class: "verdict-card", style: "background:var(--inset);color:var(--sub);font-size:12.5px" }, "观察进行中…到最后一个检查点写总判定。"));
+  else children.push(h("div", { class: "verdict-card", style: "background:var(--inset);color:var(--sub);font-size:12.5px" }, "Watching… final verdict at the last checkpoint."));
   children.push(copyButtons(s.id));
   return h("div", { class: "stack" }, ...children);
 }
@@ -415,11 +415,11 @@ function renderTopbar() {
   const latest = state.runs.slice().sort((a, b) => (a.id < b.id ? -1 : 1)).pop();
   [
     h("span", { class: "title" }, "InkPal Monitor"),
-    seg([{ l: "趋势监控", v: "trend" }, { l: "部署观察", v: "deploy" }], state.view, (v) => { state.view = v; render(); renderTopbar(); }),
-    state.source === "sample" && h("span", { class: "src-badge" }, "示例数据"),
+    seg([{ l: "Trends", v: "trend" }, { l: "Deploy Watch", v: "deploy" }], state.view, (v) => { state.view = v; render(); renderTopbar(); }),
+    state.source === "sample" && h("span", { class: "src-badge" }, "Sample data"),
     h("span", { class: "spacer" }),
-    state.view === "trend" && seg([{ l: "7 天", v: 7 }, { l: "30 天", v: 30 }, { l: "90 天", v: 90 }], state.range, (v) => { state.range = v; render(); renderTopbar(); }),
-    latest && h("span", { class: "last" }, "上次运行 " + latest.id.replace("T", " ").replace(/(\d{2})(\d{2})$/, "$1:$2")),
+    state.view === "trend" && seg([{ l: "7d", v: 7 }, { l: "30d", v: 30 }, { l: "90d", v: 90 }], state.range, (v) => { state.range = v; render(); renderTopbar(); }),
+    latest && h("span", { class: "last" }, "Last run " + latest.id.replace("T", " ").replace(/(\d{2})(\d{2})$/, "$1:$2")),
     h("button", { class: "icon-btn", title: "明暗切换", onclick: toggleTheme }, dark() ? "☀" : "☾"),
   ].filter(Boolean).forEach((el) => tb.append(el));
 }
