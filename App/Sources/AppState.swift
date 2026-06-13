@@ -88,6 +88,8 @@ final class AppState {
         if Scheduler.shouldCatchUp(lastScheduledRun: lastScheduledRun, now: Date()) { run(hours: 24, trigger: "catchup") }
     }
     func runNow(hours: Int) { run(hours: hours, trigger: "manual") }
+    // open a visible Terminal running the analysis live (decoupled from the headless gate; skill writes the RunRecord)
+    func analyzeInTerminal(hours: Int) { TerminalLauncher.analyze(hours: hours, repoPath: serverRepoPath) }
     var dashboardURL: URL? { serverPort.map { URL(string: "http://127.0.0.1:\($0)/")! } }
     func openDashboard() { if let u = dashboardURL { NSWorkspace.shared.open(u) } }
 

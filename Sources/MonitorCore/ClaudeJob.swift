@@ -18,14 +18,17 @@ public struct ClaudeJob: Sendable {
     static let args = ["-p", "--output-format", "json", "--permission-mode", "acceptEdits",
                        "--allowedTools", "Bash", "Read", "Write", "Edit"]
 
-    public func runAnalysis(windowHours: Int, trigger: String, timeout: TimeInterval = Defaults.analysisTimeout) async -> ClaudeOutcome {
-        let prompt = """
+    /// The analysis prompt — shared by the headless run and the Terminal-visible run (TerminalLauncher).
+    public static func analysisPrompt(windowHours: Int, trigger: String) -> String {
+        """
         运行 inkpal-error-analysis skill：分析最近 \(windowHours) 小时（trigger=\(trigger)），\
         照常做分类/延迟/fixer/GA4 分析，并务必按 SKILL.md「结构化输出」节把结果写入 \
         ~/Library/Application Support/InkPalMonitor/runs/<id>.json（id=本地时间戳 YYYY-MM-DDTHHmm，精确到分钟）。\
         gcloud/bq 按 SKILL.md 的 NO_PROXY 约定调用。
         """
-        return await runClaude(prompt, timeout: timeout)
+    }
+    public func runAnalysis(windowHours: Int, trigger: String, timeout: TimeInterval = Defaults.analysisTimeout) async -> ClaudeOutcome {
+        return await runClaude(Self.analysisPrompt(windowHours: windowHours, trigger: trigger), timeout: timeout)
     }
 
     public func runDeployWatch(revision: String, deployedAt: Date, offsetLabel: String,

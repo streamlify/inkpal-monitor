@@ -14,12 +14,14 @@
 		7DAE94B20B378B207AD438E1 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2567F596C7B77F1C4F496D /* AppState.swift */; };
 		8752DB14AEC17FE8BBACCC62 /* web in Resources */ = {isa = PBXBuildFile; fileRef = F64DD10C781F516236BF1C93 /* web */; };
 		B1B7689A28893CEBA3742976 /* MenuContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40DAA8D50E558B703DE97A15 /* MenuContent.swift */; };
+		E9F56E3BBB445E73B47549FC /* TerminalLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 380F88AD3236447360411E51 /* TerminalLauncher.swift */; };
 		FD4549674B5C4DD00EC4C2C1 /* RevisionPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08F0B87C58AE1460C88AC586 /* RevisionPicker.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		08F0B87C58AE1460C88AC586 /* RevisionPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RevisionPicker.swift; sourceTree = "<group>"; };
 		21FC65A8A3627B927FDB1434 /* DeployWatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeployWatch.swift; sourceTree = "<group>"; };
+		380F88AD3236447360411E51 /* TerminalLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalLauncher.swift; sourceTree = "<group>"; };
 		40DAA8D50E558B703DE97A15 /* MenuContent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuContent.swift; sourceTree = "<group>"; };
 		530F6271F53DF711C900BD25 /* MonitorApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonitorApp.swift; sourceTree = "<group>"; };
 		A3C87D5AB7409E4CDE9DC95A /* InkPalMonitor.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = InkPalMonitor.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -60,6 +62,7 @@
 				530F6271F53DF711C900BD25 /* MonitorApp.swift */,
 				08F0B87C58AE1460C88AC586 /* RevisionPicker.swift */,
 				DB19D25DD0705769CBF2425D /* SettingsView.swift */,
+				380F88AD3236447360411E51 /* TerminalLauncher.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -158,6 +161,7 @@
 				6527DEC7C292F0C9C2B78E92 /* MonitorApp.swift in Sources */,
 				FD4549674B5C4DD00EC4C2C1 /* RevisionPicker.swift in Sources */,
 				2AF98DCDE5F8E9BC5077E5B9 /* SettingsView.swift in Sources */,
+				E9F56E3BBB445E73B47549FC /* TerminalLauncher.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

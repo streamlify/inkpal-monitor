@@ -13,6 +13,11 @@ struct MenuContent: View {
         Button("Analyze now (1h)") { state.runNow(hours: 1) }
         Button("Analyze now (8h)") { state.runNow(hours: 8) }
         Button("Analyze now (24h)") { state.runNow(hours: 24) }
+        Menu("Analyze in Terminal") {
+            Button("1h window") { state.analyzeInTerminal(hours: 1) }
+            Button("8h window") { state.analyzeInTerminal(hours: 8) }
+            Button("24h window") { state.analyzeInTerminal(hours: 24) }
+        }
         Divider()
         Button("Start deploy watch…") {
             Task {
