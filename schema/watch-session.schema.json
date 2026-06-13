@@ -1,0 +1,77 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "WatchSession",
+  "type": "object",
+  "required": ["id", "schemaVersion", "revision", "deployedAt", "startedAt", "status", "deployContext", "watchFocus", "schedule", "checkpoints"],
+  "properties": {
+    "id": { "type": "string" },
+    "schemaVersion": { "const": 1 },
+    "revision": { "type": "string" },
+    "deployedAt": { "type": "string" },
+    "startedAt": { "type": "string" },
+    "status": { "enum": ["watching", "ended", "attention"] },
+    "deployContext": {
+      "type": "object",
+      "required": ["gitHash", "commitTitle", "summary"],
+      "properties": {
+        "gitHash": { "type": "string" },
+        "commitTitle": { "type": "string" },
+        "summary": { "type": "string" }
+      }
+    },
+    "watchFocus": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["text", "status"],
+        "properties": {
+          "text": { "type": "string" },
+          "status": { "enum": ["flagged", "ok"] }
+        }
+      }
+    },
+    "schedule": { "type": "array", "items": { "type": "string" } },
+    "checkpoints": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["offset", "at", "categories", "focusHit", "newSignature", "verdict", "note"],
+        "properties": {
+          "offset": { "type": "string" },
+          "at": { "type": "string" },
+          "window": {
+            "type": "object",
+            "required": ["startUTC", "endUTC"],
+            "properties": {
+              "startUTC": { "type": "string" },
+              "endUTC": { "type": "string" }
+            }
+          },
+          "categories": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "count"],
+              "properties": {
+                "name": { "type": "string" },
+                "count": { "type": "integer" }
+              }
+            }
+          },
+          "focusHit": { "type": "boolean" },
+          "newSignature": { "type": "boolean" },
+          "verdict": { "enum": ["ok", "needs_attention"] },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "finalVerdict": {
+      "type": ["object", "null"],
+      "required": ["overallStatus", "text"],
+      "properties": {
+        "overallStatus": { "enum": ["ok", "attention"] },
+        "text": { "type": "string" }
+      }
+    }
+  }
+}

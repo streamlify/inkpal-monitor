@@ -50,27 +50,39 @@ def validate(instance, schema, path, errors):
             validate(el, schema["items"], f"{path}[{i}]", errors)
 
 
-def load_schema():
-    here = os.path.dirname(os.path.abspath(__file__))
-    with open(os.path.join(here, "..", "schema", "run-record.schema.json")) as f:
+def load_schema(path=None):
+    if path is None:
+        here = os.path.dirname(os.path.abspath(__file__))
+        path = os.path.join(here, "..", "schema", "run-record.schema.json")
+    with open(path) as f:
         return json.load(f)
 
 
 def main():
-    if len(sys.argv) != 2:
-        print("usage: validate_run.py <run-record.json>", file=sys.stderr)
+    args = sys.argv[1:]
+    schema_path = None
+    if "--schema" in args:
+        i = args.index("--schema")
+        if i + 1 >= len(args):
+            print("usage: validate_run.py <instance.json> [--schema <schema.json>]", file=sys.stderr)
+            sys.exit(2)
+        schema_path = args[i + 1]
+        args = args[:i] + args[i + 2:]
+    if len(args) != 1:
+        print("usage: validate_run.py <instance.json> [--schema <schema.json>]", file=sys.stderr)
         sys.exit(2)
-    schema = load_schema()
-    with open(sys.argv[1]) as f:
+    instance_path = args[0]
+    schema = load_schema(schema_path)
+    with open(instance_path) as f:
         instance = json.load(f)
     errors = []
     validate(instance, schema, "$", errors)
     if errors:
-        print(f"INVALID: {sys.argv[1]}")
+        print(f"INVALID: {instance_path}")
         for e in errors:
             print("  " + e)
         sys.exit(1)
-    print(f"VALID: {sys.argv[1]}")
+    print(f"VALID: {instance_path}")
 
 
 if __name__ == "__main__":

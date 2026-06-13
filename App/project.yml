@@ -6,7 +6,12 @@ targets:
   InkPalMonitor:
     type: application
     platform: macOS
-    sources: [Sources]
+    sources:
+      - Sources
+      # bundle the dashboard as a folder reference → copied to Resources/web/ (matches AppState.resolveWebRoot)
+      - path: ../web
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: MonitorCore
         product: MonitorCore

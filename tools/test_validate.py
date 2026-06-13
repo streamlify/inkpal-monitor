@@ -62,4 +62,55 @@ assert errs(b) == [], errs(b)
 # slowestLane = null (no slow streams) valid
 b = clone(); b["latency"]["slowestLane"] = None; assert errs(b) == [], errs(b)
 
+# --- WatchSession schema (deploy-watch) ---
+WATCH_SCHEMA = load_schema(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                        "..", "schema", "watch-session.schema.json"))
+
+
+def werrs(inst):
+    e = []
+    validate(inst, WATCH_SCHEMA, "$", e)
+    return e
+
+
+WATCH_VALID = {
+    "id": "2026-06-13T1148-00427-x7q", "schemaVersion": 1,
+    "revision": "inkpal-oct20-00427-x7q",
+    "deployedAt": "2026-06-13T01:48:00Z", "startedAt": "2026-06-13T01:49:00Z",
+    "status": "watching",
+    "deployContext": {"gitHash": "1dcf1fd", "commitTitle": "StreamParser 转义终结符兜底",
+                      "summary": "本次只动了 StreamParser 转义处理"},
+    "watchFocus": [{"text": "盯 变体 D / curly quote 是否回升", "status": "ok"}],
+    "schedule": ["+5m", "+10m", "+30m", "+1h", "+4h"],
+    "checkpoints": [{"offset": "+5m", "at": "2026-06-13T01:54:00Z",
+                     "window": {"startUTC": "2026-06-13T01:48:00Z", "endUTC": "2026-06-13T01:54:00Z"},
+                     "categories": [{"name": "变体 D（转义终结符）", "count": 1}],
+                     "focusHit": False, "newSignature": False, "verdict": "ok", "note": "无新错误"}],
+    "finalVerdict": {"overallStatus": "ok", "text": "观察 4h · 5 检查点。结论：部署稳定。"},
+}
+
+
+def wclone():
+    return json.loads(json.dumps(WATCH_VALID))
+
+
+assert werrs(WATCH_VALID) == [], werrs(WATCH_VALID)
+# finalVerdict absent (mid-watch, before final checkpoint) still valid
+b = wclone(); del b["finalVerdict"]; assert werrs(b) == [], werrs(b)
+# window omitted on a checkpoint still valid (optional)
+b = wclone(); del b["checkpoints"][0]["window"]; assert werrs(b) == [], werrs(b)
+# empty checkpoints array valid (skeleton just created)
+b = wclone(); b["checkpoints"] = []; assert werrs(b) == [], werrs(b)
+# bad status enum rejected
+b = wclone(); b["status"] = "running"; assert werrs(b), "should reject status enum"
+# bad checkpoint verdict enum rejected
+b = wclone(); b["checkpoints"][0]["verdict"] = "fine"; assert werrs(b), "should reject verdict enum"
+# focusHit must be boolean, not string
+b = wclone(); b["checkpoints"][0]["focusHit"] = "false"; assert werrs(b), "should reject string focusHit"
+# missing required deployContext rejected
+b = wclone(); del b["deployContext"]; assert any("deployContext" in x for x in werrs(b))
+# finalVerdict present but missing inner field rejected (null/absent stays valid, tested above)
+b = wclone(); del b["finalVerdict"]["overallStatus"]; assert any("overallStatus" in x for x in werrs(b))
+b = wclone(); b["finalVerdict"] = None; assert werrs(b) == [], werrs(b)
+
 print("all validator tests passed")

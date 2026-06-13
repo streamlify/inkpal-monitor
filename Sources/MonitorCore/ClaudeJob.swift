@@ -35,7 +35,7 @@ public struct ClaudeJob: Sendable {
         let firstNote = isFirst
             ? "这是起始检查点：先用只读 git log/show 读该 revision 的发布日志与 diff，产出 deployContext+watchFocus，并新建含 status=watching、revision、deployedAt、schedule=\(scheduleLabels)、startedAt 的 WatchSession 骨架。"
             : "WatchSession 文件已存在，读出后追加本检查点。"
-        let finalNote = isFinal ? "这是最后一个检查点：追加本检查点后再写 finalVerdict（对照本次改动判断部署是否健康），并把 status 改为 ended。" : ""
+        let finalNote = isFinal ? "这是最后一个检查点：追加本检查点后再写 finalVerdict（对照本次改动判断部署是否健康），并按 finalVerdict 把顶层 status 置为 ended（健康）或 attention（有命中）。" : ""
         let prompt = """
         运行 inkpal-error-analysis 的 deploy-watch 模式：观察对象 revision=\(revision)，\
         部署时刻 deployedAt=\(dep)，当前检查点 offset=\(offsetLabel)，完整检查点计划=\(scheduleLabels)。\
