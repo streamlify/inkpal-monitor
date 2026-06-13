@@ -1,0 +1,37 @@
+{
+  "id": "2026-06-13T1118",
+  "schemaVersion": 1,
+  "startedAt": "2026-06-13T01:18:17Z",
+  "window": { "startUTC": "2026-06-13T00:18:17Z", "endUTC": "2026-06-13T01:18:17Z", "hours": 1 },
+  "trigger": "manual",
+  "revision": "inkpal-oct20-00520-k9r",
+  "status": "attention",
+  "fetchNotes": "GA4 按 schema 短窗口置 null（1h intraday 数据见 Obsidian 周报条目）",
+  "errorCategories": [
+    { "name": "变体 D（转义终结符）", "count": 1, "ratePerHour": 1.0,
+      "trend": "flat",
+      "userImpact": "story 回退原始 JSON 展示",
+      "verdict": "needs_attention" },
+    { "name": "良性短回复（模型 in-band 拒绝）", "count": 1, "ratePerHour": 1.0,
+      "trend": "flat",
+      "userImpact": "用户看到拒绝文本（符合预期）",
+      "verdict": "stable_acceptable" },
+    { "name": "ERROR STREAM 最终失败（Ultra 429/空响应）", "count": 0, "ratePerHour": 0,
+      "trend": "gone",
+      "userImpact": "无（本窗口零最终失败）",
+      "verdict": "stable_acceptable" }
+  ],
+  "attentionItems": [
+    "变体 D 仍在：01:00:42 deepseek-v4-flash(Mini) 1 起（1/h，与上期 0.92/h 持平）——修复方案已就绪未部署（06-11 事故后回滚），保持跟进",
+    "（观察）glm-4.7:nitro/Phala 单点 215s @ TPS 1.3，仅 1 条暂不构成 pattern"
+  ],
+  "latency": {
+    "p50s": 5.2, "p95s": 27.1, "p99s": 79.7,
+    "slowStreamCount": 9,
+    "slowestLane": { "model": "z-ai/glm-4.7:nitro", "provider": "Phala", "tps": 1.3, "durationS": 215.0 },
+    "reading": "p95/p99 正常带内；Slow Stream 9/h 与上期持平，慢主力从 v4-flash/fireworks 转到 deepseek-v3.2:nitro(Google/Friendli) 中度慢，Phala 单点真慢"
+  },
+  "fixers": { "unescapedFired": 6, "curlyFired": 0, "passthrough": 110 },
+  "ga4": null,
+  "comparisonNote": "总 ERROR 23.6→6/h 大降（Mini 空白流风暴与 Ultra 429 最终失败本窗口归零，上游恢复迹象），parser 5.8→2/h，变体 D 持平，Slow Stream 9/h 持平"
+}
