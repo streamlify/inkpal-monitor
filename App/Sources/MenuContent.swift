@@ -8,6 +8,8 @@ struct MenuContent: View {
         // .onAppear fires when the dropdown opens → acknowledge the attention alert + refresh the watch list
         Text(state.summary).onAppear { state.acknowledge(); state.refreshActiveWatches() }
         Divider()
+        Button("Open Dashboard") { state.openDashboard() }
+        Divider()
         Button("Analyze now (1h)") { state.runNow(hours: 1) }
         Button("Analyze now (8h)") { state.runNow(hours: 8) }
         Button("Analyze now (24h)") { state.runNow(hours: 24) }
@@ -24,7 +26,6 @@ struct MenuContent: View {
                 state.cancelDeployWatch(w.id)
             }
         }
-        Button("Open Dashboard") { state.openDashboard() }
         Divider()
         SettingsLink { Text("Settings…") }
         Button("Quit") { NSApp.terminate(nil) }

@@ -195,6 +195,18 @@ function legend(items) { // items: [{color,label,line}]
 }
 function svgBox(markup) { const d = h("div"); d.innerHTML = markup; return d; }
 
+// dismissed "need attention" banners — keyed by run id, so a NEW attention run reappears (mirrors the menu-bar ack)
+const ATTN_KEY = "sm-dismissedAttn";
+function isAttnDismissed(id) {
+  try { return JSON.parse(localStorage.getItem(ATTN_KEY) || "[]").includes(id); } catch (e) { return false; }
+}
+function dismissAttn(id) {
+  try {
+    const arr = JSON.parse(localStorage.getItem(ATTN_KEY) || "[]");
+    if (!arr.includes(id)) { arr.push(id); localStorage.setItem(ATTN_KEY, JSON.stringify(arr.slice(-50))); }
+  } catch (e) {}
+}
+
 function attentionPanel(latest) {
   const items = (latest && latest.attentionItems) || [];
   if (!items.length) {
@@ -204,8 +216,11 @@ function attentionPanel(latest) {
       h("div", {}, h("div", { class: "title" }, "All clear"),
         h("div", { class: "sub" }, `Latest run · no attention items · ${total} ERROR classified`)));
   }
+  if (latest && isAttnDismissed(latest.id)) return null;   // dismissed for this report — hide until a new attention run
   return h("div", { class: "attn bad" },
-    h("div", { class: "head" }, h("span", { class: "badge" }, "!"), h("span", { class: "title" }, `${items.length} need attention`)),
+    h("div", { class: "head" }, h("span", { class: "badge" }, "!"), h("span", { class: "title" }, `${items.length} need attention`),
+      h("button", { class: "attn-x", title: "Dismiss — won't show again for this report",
+        onclick: () => { dismissAttn(latest.id); render(); } }, "×")),
     h("div", {}, items.map((it) => {
       const txt = typeof it === "string" ? it : it.text;
       return h("div", { class: "item" }, h("span", { class: "pip", style: `background:var(--attention)` }), h("span", { class: "txt" }, txt));

@@ -101,6 +101,8 @@ main { max-width: 1180px; margin: 0 auto; padding: 18px 24px 60px; }
 .attn .head { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid color-mix(in srgb, var(--attention) 16%, transparent); }
 .attn .head .badge { width: 22px; height: 22px; background: var(--attention); font-size: 13px; }
 .attn .head .title { color: var(--attention); }
+.attn .head .attn-x { margin-left: auto; border: 0; background: transparent; color: var(--attention); font-size: 20px; line-height: 1; cursor: pointer; padding: 0 2px; opacity: .55; }
+.attn .head .attn-x:hover { opacity: 1; }
 .attn .item { display: flex; gap: 12px; padding: 11px 18px; }
 .attn .item + .item { border-top: 1px solid var(--sep); }
 .attn .item .pip { width: 6px; height: 6px; border-radius: 999px; margin-top: 6px; flex-shrink: 0; }
