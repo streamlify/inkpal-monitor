@@ -193,7 +193,7 @@
   <li><strong>补跑</strong>：启动时 + 系统唤醒（<code>NSWorkspace.didWakeNotification</code>）检查——距上次自动运行<em>尝试</em> &gt; 24h30m（或从未跑过）→ 立即补跑。Mac 睡过触发点不丢。</li>
   <li>手动触发：1h / 8h / 24h 窗口，标记 <code>trigger=manual</code>。</li>
   <li><strong>部署观察检查点调度</strong>（第二种 job）：用户「开始部署观察」并选定 revision（<code>gcloud run revisions list</code> 取最近 5 个）后，按自定义间隔列（默认 <code>+5m/+10m/+30m/+1h/+4h</code>）在每个 offset 触发一次 deploy-watch 的 <code>claude -p</code>（§6.2），全部写入同一个 WatchSession 文件。到最后一个 offset 自动结束；可手动提前结束。</li>
-  <li>互斥：同一时刻只允许一个 <code>claude -p</code> 在跑（日常 run 与部署检查点共用一把锁，排队执行）。</li>
+  <li>互斥：同一时刻只允许一个 <code>claude -p</code> 在跑（日常 run 与部署检查点共用一把锁）。语义是<strong>忙时跳过</strong>而非排队——调用方都是 timer 驱动，被跳过的下次 tick 自动重试（单人工具碰撞罕见，不引入 FIFO 队列）；手动「立即分析」忙时给菜单提示。</li>
 </ul>
 
 <h3 id="invoke">5.2 claude -p 调用（工具→skill 接口）</h3>
