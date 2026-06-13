@@ -1,0 +1,1215 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Super Monitor — Plan C：菜单栏工具（组件①）</title>
+<style>
+  body{margin:0;font-family:-apple-system,"PingFang SC",sans-serif;color:#1d1d1f;background:#fafafa;line-height:1.62}
+  .layout{display:flex} nav{width:255px;flex-shrink:0;position:sticky;top:0;height:100vh;overflow-y:auto;background:#fff;border-right:1px solid #e2e2e2;padding:20px 14px;font-size:12.5px}
+  nav a{display:block;padding:4px 8px;color:#1d1d1f;text-decoration:none;border-radius:6px} nav a:hover{background:#eef4fb;color:#0a66c2}
+  main{flex:1;max-width:920px;padding:36px 44px 80px}
+  h1{font-size:24px;margin-bottom:4px} h2{font-size:20px;margin:40px 0 10px;padding-bottom:6px;border-bottom:2px solid #0a66c2} h3{font-size:15px;margin:20px 0 6px}
+  p,li{font-size:14px} table{border-collapse:collapse;width:100%;background:#fff;font-size:13px;margin:12px 0}
+  th,td{border:1px solid #e2e2e2;padding:6px 10px;text-align:left;vertical-align:top} th{background:#f0f3f7}
+  pre{background:#f4f4f6;border:1px solid #e2e2e2;border-radius:8px;padding:12px 14px;overflow-x:auto;font-size:12px;line-height:1.5}
+  code{font-family:"SF Mono",Menlo,monospace;font-size:.92em;background:#f4f4f6;padding:1px 4px;border-radius:4px} pre code{background:none;padding:0}
+  .callout{border-left:4px solid #0a66c2;background:#eef4fb;padding:8px 14px;border-radius:0 8px 8px 0;margin:12px 0;font-size:13.5px}
+  .callout.warn{border-color:#d97706;background:#fdf3e3}
+  .step{margin:8px 0} .step input{margin-right:8px} .step b{font-size:14px}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <a href="#header">计划头</a>
+  <a href="#repos">仓库 & 提交规则</a>
+  <a href="#files">文件结构</a>
+  <a href="#t1">T1 SPM + xcodegen 脚手架</a>
+  <a href="#t2">T2 Paths + Settings</a>
+  <a href="#t3">T3 CommandRunner</a>
+  <a href="#t4">T4 Scheduler</a>
+  <a href="#t5">T5 RunStore 聚合</a>
+  <a href="#t6">T6 APIServer</a>
+  <a href="#t7">T7 ClaudeJob + 互斥</a>
+  <a href="#t8">T8 AppState + 菜单栏</a>
+  <a href="#t9">T9 设置页 + 登录项</a>
+  <a href="#t10">T10 SKILL.md deploy-watch 模式</a>
+  <a href="#t11">T11 部署观察（工具侧）</a>
+  <a href="#t12">T12 端到端验证</a>
+  <a href="#review">自检</a>
+</nav>
+<main>
+
+<h1 id="header">Super Monitor — Plan C：菜单栏工具（组件①）</h1>
+<div class="callout">
+<b>For agentic workers：</b>REQUIRED SUB-SKILL：superpowers:subagent-driven-development（推荐）/ executing-plans，逐任务执行。复选框跟踪。<br>
+<b>Git 规则（最高优先级）：</b>commit 步骤<strong>不得由 subagent 直接执行</strong>——主会话在任务验收后向用户请求确认；每次单独请求。注意<strong>两个仓库</strong>（见下）。
+</div>
+<p><b>Goal：</b>实现常驻菜单栏 app，把已建好的 skill（数据生产）与网页（展示）串起来：定时/手动用 <code>claude -p</code> 跑分析、内嵌 HTTP server 喂网页、状态可见、并支持部署观察检查点调度。</p>
+<p><b>Architecture：</b>分析/分类逻辑全在 skill，工具只做「调度 + 启动 claude -p + 静态/聚合 server + 状态」。可测逻辑放 SPM 库 <code>MonitorCore</code>（<code>swift test</code>），外部命令经 <code>CommandRunning</code> 协议注入；app 是薄 SwiftUI <code>MenuBarExtra</code> 壳。</p>
+<p><b>Tech Stack：</b>Swift 6.3 / SPM / XCTest / SwiftUI MenuBarExtra / xcodegen 2.45 / Network.framework（HTTP，<strong>无第三方依赖</strong>）/ 外部 CLI：claude、gcloud。macOS 14+（开发机 26）。</p>
+<p><b>Spec：</b><code>docs/specs/2026-06-13-super-monitor-design.html</code>（覆盖 §5 全部 + §6.2 deploy-watch + §4 两类数据的 /api 暴露）。</p>
+
+<h2 id="repos">仓库 & 提交规则</h2>
+<table>
+  <tr><th>仓库</th><th>路径</th><th>本计划改动</th></tr>
+  <tr><td>super-monitor</td><td><code>~/Documents/Develop/Experiment/super-monitor</code></td><td>新增 <code>Package.swift</code> / <code>Sources/MonitorCore</code> / <code>Tests</code> / <code>App/</code>（T1–T9、T11–T12）</td></tr>
+  <tr><td>writer/server（⚠️生产）</td><td><code>~/Documents/Develop/OpenAI/writer/server</code></td><td>SKILL.md 加 deploy-watch 模式（T10）。仅 skill 文件，<strong>无需 deploy</strong></td></tr>
+</table>
+<div class="callout">已确认：Swift 6.3 / xcodegen 2.45.3 / <code>gcloud run revisions list --service=inkpal-oct20 --region=us-central1 --project=powerful-vertex-383101</code> 返回 revision 名。数据目录 <code>~/Library/Application Support/InkPalMonitor/{runs,watch-sessions}/</code>。网页与 schema 已在仓库内。<br>
+<b>全局编码约定</b>（逐任务一体适用）：public value 类型加 <code>Sendable</code>；协议字段写 <code>any CommandRunning</code>；formatter/encoder 用 <code>static let</code>；落地代码注释一律英文（本计划内中文注释仅为评审便利）。</div>
+
+<h2 id="files">文件结构</h2>
+<pre><code>super-monitor/
+  Package.swift                       # MonitorCore library + test target
+  Sources/MonitorCore/
+    Paths.swift           # 数据目录/子目录常量、web root 解析
+    Defaults.swift        # 调度默认值（fireHour/min、检查点 offsets、server repo 默认路径）
+    CommandRunner.swift   # CommandRunning 协议 + ProcessCommandRunner（PATH 合并、env、超时）
+    Scheduler.swift       # 纯决策：nextFire/isDue/shouldCatchUp/dueCheckpoints（Clock 注入）
+    RunStore.swift        # 读 runs/ 与 watch-sessions/ → 聚合 JSON 数组；latestRunSummary
+    ClaudeJob.swift       # 构造 analysis / deploy-watch prompt + args、运行、解析 envelope
+    JobGate.swift         # actor 互斥：同一时刻只跑一个 claude -p
+    Revisions.swift       # gcloud run revisions list → [Revision]
+    ActiveWatch.swift     # 部署观察会话的可持久化状态 + 检查点推进
+    APIServer.swift       # Network.framework HTTP：静态 web/ + /api/runs.json + /api/watch-sessions.json
+  Tests/MonitorCoreTests/ # 与源文件一一对应 *Tests.swift + Fixtures.swift
+  App/
+    project.yml                       # xcodegen 定义
+    Sources/MonitorApp.swift          # @main MenuBarExtra
+    Sources/AppState.swift            # @Observable：调度 timer、唤醒、状态、runNow、server 生命周期
+    Sources/DeployWatch.swift         # 部署观察：revision 选择、检查点 timer、resume
+    Sources/MenuContent.swift         # 下拉菜单 UI
+    Sources/SettingsView.swift        # 设置表单 + 登录项
+  web/ schema/ tools/ docs/           # 已存在</code></pre>
+
+<h2 id="t1">Task 1：SPM + xcodegen 脚手架</h2>
+<p><b>Files：</b>Create <code>Package.swift</code>、<code>Sources/MonitorCore/Paths.swift</code>（占位）、<code>Tests/MonitorCoreTests/SmokeTests.swift</code>、<code>App/project.yml</code></p>
+<div class="step"><input type="checkbox"> <b>1.1 Package.swift</b></div>
+<pre><code>// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "MonitorCore",
+    platforms: [.macOS(.v14)],
+    products: [.library(name: "MonitorCore", targets: ["MonitorCore"])],
+    targets: [
+        .target(name: "MonitorCore", swiftSettings: [.swiftLanguageMode(.v6)]),
+        .testTarget(name: "MonitorCoreTests", dependencies: ["MonitorCore"], swiftSettings: [.swiftLanguageMode(.v6)]),
+    ]
+)</code></pre>
+<div class="callout">用 Swift 6 language mode：严格并发检查在编译期就抓 data-race/Sendable 问题（否则代码里的 Sendable 标注是空的）。app target 同样设 <code>SWIFT_VERSION = 6</code>（见 1.4）。</div>
+<div class="step"><input type="checkbox"> <b>1.2 占位 + 冒烟测试</b>：<code>Sources/MonitorCore/Paths.swift</code> 写 <code>public enum MonitorCore { public static let version = "0.1.0" }</code>；<code>Tests/MonitorCoreTests/SmokeTests.swift</code>：</div>
+<pre><code>import XCTest
+@testable import MonitorCore
+final class SmokeTests: XCTestCase {
+    func testSmoke() { XCTAssertEqual(MonitorCore.version, "0.1.0") }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>1.3 验证</b>：<code>cd super-monitor &amp;&amp; swift test</code> → 1 test passed</div>
+<div class="step"><input type="checkbox"> <b>1.4 App/project.yml</b>（app target 依赖本地 SPM 包）</div>
+<pre><code>name: InkPalMonitor
+options: { bundleIdPrefix: dev.bonan, deploymentTarget: { macOS: "14.0" } }
+packages:
+  MonitorCore: { path: .. }
+targets:
+  InkPalMonitor:
+    type: application
+    platform: macOS
+    sources: [Sources]
+    dependencies:
+      - package: MonitorCore
+        product: MonitorCore
+    settings:
+      base: { CODE_SIGN_IDENTITY: "-", ENABLE_HARDENED_RUNTIME: NO, SWIFT_VERSION: "6.0", SWIFT_STRICT_CONCURRENCY: complete }
+    info:
+      path: Info.plist
+      properties:
+        LSUIElement: true
+        CFBundleDisplayName: InkPal Monitor</code></pre>
+<p>（app 源文件 T8 才加；此处仅放工程定义，<code>xcodegen generate</code> 留到 T8 首次构建时跑。）</p>
+<div class="step"><input type="checkbox"> <b>1.5 Commit</b>（super-monitor，经用户确认）：<code>git add Package.swift Sources Tests App/project.yml &amp;&amp; git commit -m "chore: scaffold MonitorCore SPM package + app project.yml"</code></div>
+
+<h2 id="t2">Task 2：Paths + Defaults</h2>
+<p><b>Files：</b>Modify <code>Sources/MonitorCore/Paths.swift</code>；Create <code>Sources/MonitorCore/Defaults.swift</code>、<code>Tests/MonitorCoreTests/PathsTests.swift</code></p>
+<div class="step"><input type="checkbox"> <b>2.1 失败测试</b></div>
+<pre><code>import XCTest
+@testable import MonitorCore
+final class PathsTests: XCTestCase {
+    func testDataDirsUnderAppSupport() {
+        XCTAssertTrue(Paths.dataDir.path.hasSuffix("Application Support/InkPalMonitor"))
+        XCTAssertEqual(Paths.runsDir.lastPathComponent, "runs")
+        XCTAssertEqual(Paths.watchDir.lastPathComponent, "watch-sessions")
+    }
+    func testDefaults() {
+        XCTAssertEqual(Defaults.fireHour, 12)
+        XCTAssertEqual(Defaults.fireMinute, 3)
+        XCTAssertEqual(Defaults.checkpointOffsetsMinutes, [5, 10, 30, 60, 240])
+    }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>2.2 跑测试确认失败</b>，<b>2.3 实现</b></div>
+<pre><code>// Paths.swift
+import Foundation
+public enum MonitorCore { public static let version = "0.1.0" }
+public enum Paths {
+    public static var dataDir: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("InkPalMonitor", isDirectory: true)
+    }
+    public static var runsDir: URL { dataDir.appendingPathComponent("runs", isDirectory: true) }
+    public static var watchDir: URL { dataDir.appendingPathComponent("watch-sessions", isDirectory: true) }
+    public static func ensureDirs() {
+        for d in [runsDir, watchDir] {
+            try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+    }
+}
+
+// Defaults.swift
+import Foundation
+public enum Defaults {
+    public static let fireHour = 12
+    public static let fireMinute = 3
+    public static let checkpointOffsetsMinutes = [5, 10, 30, 60, 240]   // +5m/+10m/+30m/+1h/+4h
+    public static let serverRepoPath = ("~/Documents/Develop/OpenAI/writer/server" as NSString).expandingTildeInPath
+    public static let analysisTimeout: TimeInterval = 600   // 10 min hard cap per claude -p run
+    public static let gcloudRegion = "us-central1"
+    public static let gcloudService = "inkpal-oct20"
+    public static let gcloudProject = "powerful-vertex-383101"
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>2.4 验证</b>：<code>swift test</code>；<b>2.5 Commit</b>（经确认）：<code>git commit -m "feat(core): paths + scheduling defaults"</code></div>
+
+<h2 id="t3">Task 3：CommandRunner</h2>
+<p><b>Files：</b>Create <code>Sources/MonitorCore/CommandRunner.swift</code>、<code>Tests/MonitorCoreTests/CommandRunnerTests.swift</code>、<code>Tests/MonitorCoreTests/Fixtures.swift</code>（MockCommandRunner，后续复用）</p>
+<div class="step"><input type="checkbox"> <b>3.1 失败测试</b></div>
+<pre><code>import XCTest
+@testable import MonitorCore
+final class CommandRunnerTests: XCTestCase {
+    func testEcho() async {
+        let r = await ProcessCommandRunner().run("/bin/echo", ["hi"], stdin: nil, cwd: nil, timeout: nil)
+        XCTAssertEqual(r.exitCode, 0); XCTAssertEqual(r.stdout, "hi\n"); XCTAssertTrue(r.ok)
+    }
+    func testNonZero() async {
+        let r = await ProcessCommandRunner().run("/bin/sh", ["-c", "exit 3"], stdin: nil, cwd: nil, timeout: nil)
+        XCTAssertEqual(r.exitCode, 3); XCTAssertFalse(r.ok)
+    }
+    func testLargeStdinNoDeadlock() async {
+        let big = String(repeating: "x", count: 1_000_000)
+        let r = await ProcessCommandRunner().run("/bin/cat", [], stdin: big, cwd: nil, timeout: nil)
+        XCTAssertEqual(r.stdout.count, big.count)
+    }
+    func testTimeoutKills() async {
+        let r = await ProcessCommandRunner().run("/bin/sleep", ["5"], stdin: nil, cwd: nil, timeout: 0.4)
+        XCTAssertTrue(r.timedOut); XCTAssertFalse(r.ok)
+    }
+    func testFastExitNotFalseTimeout() async {
+        // exits well before timeout → must NOT be flagged timedOut
+        let r = await ProcessCommandRunner().run("/bin/echo", ["ok"], stdin: nil, cwd: nil, timeout: 5)
+        XCTAssertFalse(r.timedOut); XCTAssertTrue(r.ok)
+    }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>3.2 跑测试确认失败</b>，<b>3.3 实现 CommandRunner.swift</b></div>
+<pre><code>import Foundation
+
+public struct CommandResult: Equatable, Sendable {
+    public var exitCode: Int32
+    public var stdout: String
+    public var stderr: String
+    public var timedOut: Bool
+    public var ok: Bool { exitCode == 0 && !timedOut }
+}
+
+public protocol CommandRunning: Sendable {
+    func run(_ executable: String, _ args: [String], stdin: String?, cwd: String?, timeout: TimeInterval?) async -> CommandResult
+}
+
+public struct ProcessCommandRunner: CommandRunning {
+    public static let gcloudEnv = [
+        "NO_PROXY": "googleapis.com,.googleapis.com",
+        "CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE": "/etc/ssl/cert.pem",
+    ]
+    public var extraEnv: [String: String]
+    public init(extraEnv: [String: String] = [:]) { self.extraEnv = extraEnv }
+
+    public func run(_ executable: String, _ args: [String], stdin: String?, cwd: String?, timeout: TimeInterval?) async -> CommandResult {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        proc.arguments = [executable] + args
+        var env = ProcessInfo.processInfo.environment
+        let home = NSHomeDirectory()
+        let path = env["PATH"] ?? "/usr/bin:/bin"
+        for extra in ["/opt/homebrew/bin", "/usr/local/bin", home + "/.local/bin", home + "/google-cloud-sdk/bin"]
+        where !path.contains(extra) { env["PATH"] = (env["PATH"] ?? path) + ":" + extra }
+        extraEnv.forEach { env[$0] = $1 }
+        proc.environment = env
+        if let cwd { proc.currentDirectoryURL = URL(fileURLWithPath: cwd) }
+
+        let outPipe = Pipe(), errPipe = Pipe()
+        proc.standardOutput = outPipe; proc.standardError = errPipe
+        let inPipe: Pipe? = stdin != nil ? Pipe() : nil
+        if let inPipe { proc.standardInput = inPipe }
+
+        let rp = RunningProcess(proc)   // installs terminationHandler BEFORE run()
+        do { try proc.run() } catch {
+            return CommandResult(exitCode: -1, stdout: "", stderr: "\(error)", timedOut: false)
+        }
+        // start draining AFTER run() succeeds (if run() throws, no process writes → drain would block forever).
+        // must start before awaiting exit, else a full pipe buffer blocks the child → deadlock.
+        async let outData = readAll(outPipe)
+        async let errData = readAll(errPipe)
+        if let stdin, let inPipe {
+            let fh = inPipe.fileHandleForWriting
+            DispatchQueue.global().async { fh.write(Data(stdin.utf8)); try? fh.close() }
+        }
+        // timeout = a task that terminates the process; the real exit code still comes from waitForExit
+        let killer = timeout.map { t in Task { try? await Task.sleep(nanoseconds: UInt64(t * 1_000_000_000)); rp.timeoutTerminate() } }
+        let code = await rp.waitForExit()
+        killer?.cancel()
+        let (out, err) = await (outData, errData)
+        return CommandResult(exitCode: code, stdout: String(decoding: out, as: UTF8.self),
+                             stderr: String(decoding: err, as: UTF8.self), timedOut: rp.didTimeout)
+    }
+    private func readAll(_ pipe: Pipe) async -> Data {
+        await withCheckedContinuation { c in
+            DispatchQueue.global().async { c.resume(returning: pipe.fileHandleForReading.readDataToEndOfFile()) }
+        }
+    }
+}
+
+/// Lock-guarded wrapper: turns Process termination into one async result, and
+/// records whether a timeout (not natural exit) killed it. terminationHandler is
+/// set in init (before run()) so a fast exit can't race past the handler.
+private final class RunningProcess: @unchecked Sendable {
+    private let proc: Process
+    private let lock = NSLock()
+    private var status: Int32?
+    private var waiter: CheckedContinuation<Int32, Never>?
+    private var killedByTimeout = false
+    init(_ p: Process) {
+        proc = p
+        proc.terminationHandler = { [weak self] pr in
+            guard let self else { return }
+            lock.lock()
+            if status == nil { status = pr.terminationStatus }
+            let w = waiter; waiter = nil; let s = status!
+            lock.unlock()
+            w?.resume(returning: s)
+        }
+    }
+    func waitForExit() async -> Int32 {
+        await withCheckedContinuation { cont in
+            lock.lock()
+            if let s = status { lock.unlock(); cont.resume(returning: s); return }
+            waiter = cont; lock.unlock()
+        }
+    }
+    func timeoutTerminate() {
+        lock.lock()
+        // only count as timeout if the process is still running and hasn't already reported exit —
+        // avoids a false positive when it exited naturally just as the timer fired
+        guard status == nil, proc.isRunning else { lock.unlock(); return }
+        killedByTimeout = true
+        lock.unlock()
+        proc.terminate()
+    }
+    var didTimeout: Bool { lock.lock(); defer { lock.unlock() }; return killedByTimeout }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>3.4 Fixtures.swift 加 MockCommandRunner</b>（按 (exe,args) 前缀匹配出队结果，记录调用；支持 delay 用于并发测试）</div>
+<pre><code>import Foundation
+@testable import MonitorCore
+
+final class MockCommandRunner: CommandRunning, @unchecked Sendable {
+    struct Call { let exe: String; let args: [String]; let stdin: String?; let cwd: String? }
+    private let lock = NSLock()
+    private(set) var calls: [Call] = []
+    var results: [CommandResult]
+    var delayNanos: UInt64 = 0
+    init(_ results: [CommandResult]) { self.results = results }
+    convenience init(stdout: String) { self.init([CommandResult(exitCode: 0, stdout: stdout, stderr: "", timedOut: false)]) }
+    func run(_ exe: String, _ args: [String], stdin: String?, cwd: String?, timeout: TimeInterval?) async -> CommandResult {
+        if delayNanos > 0 { try? await Task.sleep(nanoseconds: delayNanos) }
+        lock.lock(); defer { lock.unlock() }
+        calls.append(Call(exe: exe, args: args, stdin: stdin, cwd: cwd))
+        return results.isEmpty ? CommandResult(exitCode: 1, stdout: "", stderr: "mock exhausted", timedOut: false)
+                               : results.removeFirst()
+    }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>3.5 验证</b>：<code>swift test</code>；<b>3.6 Commit</b>（经确认）：<code>git commit -m "feat(core): CommandRunning + ProcessCommandRunner with timeout"</code></div>
+
+<h2 id="t4">Task 4：Scheduler</h2>
+<p><b>Files：</b>Create <code>Sources/MonitorCore/Scheduler.swift</code>、<code>Tests/MonitorCoreTests/SchedulerTests.swift</code></p>
+<div class="step"><input type="checkbox"> <b>4.1 失败测试</b></div>
+<pre><code>import XCTest
+@testable import MonitorCore
+final class SchedulerTests: XCTestCase {
+    func d(_ s: String) -> Date {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm"; f.timeZone = .current; return f.date(from: s)!
+    }
+    func testNextFire() {
+        XCTAssertEqual(Scheduler.nextFire(after: d("2026-06-13 09:00"), hour: 12, minute: 3), d("2026-06-13 12:03"))
+        XCTAssertEqual(Scheduler.nextFire(after: d("2026-06-13 13:00"), hour: 12, minute: 3), d("2026-06-14 12:03"))
+    }
+    func testIsDue() {
+        XCTAssertTrue(Scheduler.isDue(now: d("2026-06-13 12:10"), hour: 12, minute: 3, lastScheduledRun: d("2026-06-12 12:03")))
+        XCTAssertFalse(Scheduler.isDue(now: d("2026-06-13 12:10"), hour: 12, minute: 3, lastScheduledRun: d("2026-06-13 12:04")))
+        XCTAssertFalse(Scheduler.isDue(now: d("2026-06-13 11:00"), hour: 12, minute: 3, lastScheduledRun: d("2026-06-12 12:03")))
+    }
+    func testCatchUp() {
+        let now = d("2026-06-13 15:00")
+        XCTAssertTrue(Scheduler.shouldCatchUp(lastScheduledRun: nil, now: now))
+        XCTAssertTrue(Scheduler.shouldCatchUp(lastScheduledRun: now.addingTimeInterval(-25*3600), now: now))
+        XCTAssertFalse(Scheduler.shouldCatchUp(lastScheduledRun: now.addingTimeInterval(-23*3600), now: now))
+    }
+    func testDueCheckpoints() {
+        let dep = d("2026-06-13 12:00")
+        // 12:35 → +5/+10/+30 due; +60/+240 not yet; none fired
+        XCTAssertEqual(Scheduler.dueCheckpoints(deployedAt: dep, now: d("2026-06-13 12:35"),
+            offsetsMinutes: [5,10,30,60,240], fired: []), [5,10,30])
+        // already fired 5,10 → only 30 due
+        XCTAssertEqual(Scheduler.dueCheckpoints(deployedAt: dep, now: d("2026-06-13 12:35"),
+            offsetsMinutes: [5,10,30,60,240], fired: [5,10]), [30])
+        XCTAssertTrue(Scheduler.allFired(offsetsMinutes: [5,10], fired: [5,10]))
+    }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>4.2 跑测试确认失败</b>，<b>4.3 实现 Scheduler.swift</b></div>
+<pre><code>import Foundation
+
+public enum Scheduler {
+    public static let catchUpSlack: TimeInterval = 24.5 * 3600
+
+    public static func nextFire(after now: Date, hour: Int, minute: Int, calendar: Calendar = .current) -> Date {
+        let today = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: now)!
+        return today > now ? today : calendar.date(byAdding: .day, value: 1, to: today)!
+    }
+    public static func shouldCatchUp(lastScheduledRun: Date?, now: Date) -> Bool {
+        guard let last = lastScheduledRun else { return true }
+        return now.timeIntervalSince(last) > catchUpSlack
+    }
+    public static func isDue(now: Date, hour: Int, minute: Int, lastScheduledRun: Date?, calendar: Calendar = .current) -> Bool {
+        let today = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: now)!
+        guard now >= today else { return false }
+        guard let last = lastScheduledRun else { return true }
+        return last < today
+    }
+    /// checkpoint offsets (minutes) whose deployedAt+offset <= now and not yet fired, ascending
+    public static func dueCheckpoints(deployedAt: Date, now: Date, offsetsMinutes: [Int], fired: Set<Int>) -> [Int] {
+        offsetsMinutes.filter { !fired.contains($0) && deployedAt.addingTimeInterval(Double($0) * 60) <= now }.sorted()
+    }
+    public static func allFired(offsetsMinutes: [Int], fired: Set<Int>) -> Bool {
+        Set(offsetsMinutes).isSubset(of: fired)
+    }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>4.4 验证</b>：<code>swift test</code>；<b>4.5 Commit</b>（经确认）：<code>git commit -m "feat(core): scheduler (fire/due/catch-up/checkpoints)"</code></div>
+
+<h2 id="t5">Task 5：RunStore 聚合</h2>
+<p><b>Files：</b>Create <code>Sources/MonitorCore/RunStore.swift</code>、<code>Tests/MonitorCoreTests/RunStoreTests.swift</code></p>
+<div class="callout">聚合策略：把目录里每个 <code>*.json</code> 的<strong>原始字节</strong>拼成一个 JSON 数组（不重新编码，避免 skill 写的字段被丢）。先校验每个文件能 <code>JSONSerialization</code> parse，跳过坏文件。<code>latestRunSummary</code> 只解析菜单需要的少量字段。</div>
+<div class="step"><input type="checkbox"> <b>5.1 失败测试</b></div>
+<pre><code>import XCTest
+@testable import MonitorCore
+final class RunStoreTests: XCTestCase {
+    func tmp() -> URL {
+        let d = FileManager.default.temporaryDirectory.appendingPathComponent("rs-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true); return d
+    }
+    func write(_ dir: URL, _ name: String, _ json: String) {
+        try! json.write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8)
+    }
+    func testAggregatesRawByName() throws {
+        let d = tmp()
+        write(d, "2026-06-12T1203.json", #"{"id":"2026-06-12T1203","status":"ok"}"#)
+        write(d, "2026-06-13T1203.json", #"{"id":"2026-06-13T1203","status":"attention"}"#)
+        write(d, "notes.txt", "ignore me")
+        let data = RunStore.aggregatedJSON(dir: d)
+        let arr = try JSONSerialization.jsonObject(with: data) as! [[String: Any]]
+        XCTAssertEqual(arr.count, 2)
+        XCTAssertEqual(arr[0]["id"] as? String, "2026-06-12T1203")   // sorted by filename
+        XCTAssertEqual(arr[1]["status"] as? String, "attention")
+    }
+    func testEmptyDirGivesEmptyArray() {
+        XCTAssertEqual(String(decoding: RunStore.aggregatedJSON(dir: tmp()), as: UTF8.self), "[]")
+    }
+    func testSkipsCorruptFile() throws {
+        let d = tmp()
+        write(d, "good.json", #"{"id":"a"}"#); write(d, "bad.json", "{not json")
+        let arr = try JSONSerialization.jsonObject(with: RunStore.aggregatedJSON(dir: d)) as! [[String: Any]]
+        XCTAssertEqual(arr.count, 1)
+    }
+    func testLatestSummary() {
+        let d = tmp()
+        write(d, "2026-06-12T1203.json", #"{"id":"2026-06-12T1203","status":"ok","window":{"hours":24},"attentionItems":[]}"#)
+        write(d, "2026-06-13T1118.json", #"{"id":"2026-06-13T1118","status":"attention","window":{"hours":1},"attentionItems":["x","y"]}"#)
+        let s = RunStore.latestRunSummary(dir: d)!
+        XCTAssertEqual(s.id, "2026-06-13T1118"); XCTAssertEqual(s.status, "attention")
+        XCTAssertEqual(s.windowHours, 1); XCTAssertEqual(s.attentionCount, 2)
+    }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>5.2 跑测试确认失败</b>，<b>5.3 实现 RunStore.swift</b></div>
+<pre><code>import Foundation
+
+public struct RunSummary: Equatable, Sendable {
+    public var id: String
+    public var status: String
+    public var windowHours: Double
+    public var attentionCount: Int
+}
+
+public enum RunStore {
+    static func sortedJSONFiles(_ dir: URL) -> [URL] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+    /// Concatenate each valid *.json file's raw bytes into one JSON array (no re-encode).
+    public static func aggregatedJSON(dir: URL) -> Data {
+        var parts: [Data] = []
+        for f in sortedJSONFiles(dir) {
+            guard let d = try? Data(contentsOf: f),
+                  (try? JSONSerialization.jsonObject(with: d)) != nil else { continue }
+            parts.append(d)
+        }
+        var out = Data("[".utf8)
+        for (i, p) in parts.enumerated() { if i > 0 { out.append(Data(",".utf8)) }; out.append(p) }
+        out.append(Data("]".utf8))
+        return out
+    }
+    public static func latestRunSummary(dir: URL) -> RunSummary? {
+        guard let f = sortedJSONFiles(dir).last,
+              let d = try? Data(contentsOf: f),
+              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
+        let window = obj["window"] as? [String: Any]
+        return RunSummary(
+            id: obj["id"] as? String ?? f.deletingPathExtension().lastPathComponent,
+            status: obj["status"] as? String ?? "ok",
+            windowHours: (window?["hours"] as? NSNumber)?.doubleValue ?? 24,
+            attentionCount: (obj["attentionItems"] as? [Any])?.count ?? 0)
+    }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>5.4 验证</b>：<code>swift test</code>；<b>5.5 Commit</b>（经确认）：<code>git commit -m "feat(core): RunStore aggregation + latest summary"</code></div>
+
+<h2 id="t6">Task 6：APIServer（Network.framework）</h2>
+<p><b>Files：</b>Create <code>Sources/MonitorCore/APIServer.swift</code>、<code>Tests/MonitorCoreTests/APIServerTests.swift</code></p>
+<div class="callout">最小 HTTP/1.1，仅 GET，绑 <code>127.0.0.1</code>（loopback only）。路由：<code>/</code>→web/index.html；<code>/&lt;file&gt;</code>→web 下文件（按扩展名给 MIME）；<code>/api/runs.json</code>、<code>/api/watch-sessions.json</code>→实时聚合。端口从 8765 起试到第一个能绑的。</div>
+<div class="step"><input type="checkbox"> <b>6.1 失败测试</b>（起 server，URLSession 打 loopback 验证）</div>
+<pre><code>import XCTest
+import Network
+@testable import MonitorCore
+final class APIServerTests: XCTestCase {
+    func makeDirs() -> (web: URL, runs: URL, watch: URL) {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("srv-\(UUID().uuidString)")
+        let web = base.appendingPathComponent("web"), runs = base.appendingPathComponent("runs"), watch = base.appendingPathComponent("watch")
+        for d in [web, runs, watch] { try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+        try! "<h1>dash</h1>".write(to: web.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+        try! #"{"id":"r1"}"#.write(to: runs.appendingPathComponent("2026-06-13T1118.json"), atomically: true, encoding: .utf8)
+        return (web, runs, watch)
+    }
+    func get(_ port: UInt16, _ path: String) async throws -> (Int, String) {
+        let (d, resp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)\(path)")!)
+        return ((resp as! HTTPURLResponse).statusCode, String(decoding: d, as: UTF8.self))
+    }
+    func testServesStaticAndApi() async throws {
+        let dirs = makeDirs()
+        let server = APIServer(webRoot: dirs.web, runsDir: dirs.runs, watchDir: dirs.watch)
+        let port = try server.start(); defer { server.stop() }
+        var (code, body) = try await get(port, "/")
+        XCTAssertEqual(code, 200); XCTAssertTrue(body.contains("dash"))
+        (code, body) = try await get(port, "/api/runs.json")
+        XCTAssertEqual(code, 200); XCTAssertTrue(body.contains("\"r1\""))
+        (code, body) = try await get(port, "/api/watch-sessions.json")
+        XCTAssertEqual(code, 200); XCTAssertEqual(body, "[]")
+        (code, _) = try await get(port, "/nope.js")
+        XCTAssertEqual(code, 404)
+    }
+    func testFragmentedRequestHeader() async throws {
+        // send the request line and headers in two TCP writes → server must accumulate to \r\n\r\n
+        let dirs = makeDirs()
+        let server = APIServer(webRoot: dirs.web, runsDir: dirs.runs, watchDir: dirs.watch)
+        let port = try server.start(); defer { server.stop() }
+        let conn = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        conn.start(queue: .global())
+        conn.send(content: Data("GET /api/runs.json HT".utf8), completion: .contentProcessed { _ in })
+        try await Task.sleep(nanoseconds: 100_000_000)
+        conn.send(content: Data("TP/1.1\r\nHost: x\r\n\r\n".utf8), completion: .contentProcessed { _ in })
+        let body: String = try await withCheckedThrowingContinuation { cont in
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { d, _, _, _ in
+                cont.resume(returning: d.map { String(decoding: $0, as: UTF8.self) } ?? "")
+            }
+        }
+        XCTAssertTrue(body.contains("\"r1\""), body)
+        conn.cancel()
+    }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>6.2 跑测试确认失败</b>，<b>6.3 实现 APIServer.swift</b></div>
+<pre><code>import Foundation
+import Network
+
+public final class APIServer: @unchecked Sendable {
+    private let webRoot: URL
+    private let runsDir: URL
+    private let watchDir: URL
+    private var listener: NWListener?
+    private let queue = DispatchQueue(label: "apiserver")
+    public init(webRoot: URL, runsDir: URL, watchDir: URL) {
+        self.webRoot = webRoot; self.runsDir = runsDir; self.watchDir = watchDir
+    }
+
+    /// Binds 127.0.0.1 on the first port in 8765...8800 that reaches .ready; returns it.
+    @discardableResult
+    public func start() throws -> UInt16 {
+        for p in UInt16(8765)...8800 {
+            let params = NWParameters.tcp
+            params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: p)!)
+            guard let l = try? NWListener(using: params) else { continue }
+            let box = ReadyBox()   // lock-protected so the NWListener-queue write is Swift-6-safe
+            l.stateUpdateHandler = { st in
+                switch st { case .ready: box.signal(true); case .failed, .cancelled: box.signal(false); default: break }
+            }
+            l.newConnectionHandler = { [weak self] c in self?.handle(c) }
+            l.start(queue: queue)
+            // wait briefly for .ready; if the port is taken the listener fails fast → try next
+            if box.wait(2), box.ready { listener = l; return p }
+            l.cancel()
+        }
+        throw NSError(domain: "APIServer", code: 1, userInfo: [NSLocalizedDescriptionKey: "no free port"])
+    }
+    public func stop() { listener?.cancel(); listener = nil }
+
+    private func handle(_ conn: NWConnection) {
+        conn.start(queue: queue)
+        receiveRequest(conn, accumulated: Data())
+    }
+    // accumulate until the end of HTTP headers (\r\n\r\n); GET has no body so that's the full request
+    private func receiveRequest(_ conn: NWConnection, accumulated: Data) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, _ in
+            guard let self else { conn.cancel(); return }
+            var buf = accumulated
+            if let data { buf.append(data) }
+            let headerEnd = buf.range(of: Data("\r\n\r\n".utf8))
+            if headerEnd == nil && !isComplete && buf.count < 65536 {
+                self.receiveRequest(conn, accumulated: buf); return   // need more bytes
+            }
+            let reqLine = String(decoding: buf, as: UTF8.self).split(separator: "\r\n").first ?? ""
+            let parts = reqLine.split(separator: " ")
+            let path = parts.count >= 2 ? String(parts[1]) : "/"
+            let (status, mime, body) = self.route(path)
+            let header = "HTTP/1.1 \(status)\r\nContent-Type: \(mime)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+            var out = Data(header.utf8); out.append(body)
+            conn.send(content: out, completion: .contentProcessed { _ in conn.cancel() })
+        }
+    }
+
+    private func route(_ rawPath: String) -> (String, String, Data) {
+        let path = rawPath.split(separator: "?").first.map(String.init) ?? rawPath
+        if path == "/api/runs.json" { return ("200 OK", "application/json", RunStore.aggregatedJSON(dir: runsDir)) }
+        if path == "/api/watch-sessions.json" { return ("200 OK", "application/json", RunStore.aggregatedJSON(dir: watchDir)) }
+        let rel = path == "/" ? "index.html" : String(path.drop(while: { $0 == "/" }))
+        // prevent path traversal
+        guard !rel.contains("..") else { return ("403 Forbidden", "text/plain", Data("forbidden".utf8)) }
+        let file = webRoot.appendingPathComponent(rel)
+        guard let body = try? Data(contentsOf: file) else { return ("404 Not Found", "text/plain", Data("not found".utf8)) }
+        return ("200 OK", Self.mime(file.pathExtension), body)
+    }
+    static func mime(_ ext: String) -> String {
+        switch ext.lowercased() {
+        case "html": "text/html; charset=utf-8"
+        case "js": "text/javascript; charset=utf-8"
+        case "css": "text/css; charset=utf-8"
+        case "json": "application/json"
+        case "svg": "image/svg+xml"
+        default: "application/octet-stream"
+        }
+    }
+}
+
+// lock-protected ready flag: written on NWListener's queue, read by start() — Swift-6-safe
+private final class ReadyBox: @unchecked Sendable {
+    private let sem = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var value = false
+    func signal(_ ok: Bool) { lock.lock(); value = ok; lock.unlock(); sem.signal() }
+    func wait(_ seconds: Double) -> Bool { sem.wait(timeout: .now() + seconds) == .success }
+    var ready: Bool { lock.lock(); defer { lock.unlock() }; return value }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>6.4 验证</b>：<code>swift test</code>（端口被占时换 8766+，测试用动态 port 不写死）；<b>6.5 Commit</b>（经确认）：<code>git commit -m "feat(core): loopback HTTP server (static web + /api aggregation)"</code></div>
+
+<h2 id="t7">Task 7：ClaudeJob + 互斥</h2>
+<p><b>Files：</b>Create <code>Sources/MonitorCore/ClaudeJob.swift</code>、<code>Sources/MonitorCore/JobGate.swift</code>、<code>Tests/MonitorCoreTests/ClaudeJobTests.swift</code></p>
+<div class="step"><input type="checkbox"> <b>7.1 失败测试</b></div>
+<pre><code>import XCTest
+@testable import MonitorCore
+final class ClaudeJobTests: XCTestCase {
+    func envelope(_ result: String, sid: String = "s1", isErr: Bool = false) -> String {
+        String(data: try! JSONSerialization.data(withJSONObject:
+            ["result": result, "session_id": sid, "is_error": isErr]), encoding: .utf8)!
+    }
+    func testAnalysisArgsAndCwd() async {
+        let mock = MockCommandRunner(stdout: envelope("done"))
+        let job = ClaudeJob(runner: mock, serverRepoPath: "/repo")
+        let o = await job.runAnalysis(windowHours: 24, trigger: "scheduled")
+        XCTAssertTrue(o.ok); XCTAssertEqual(o.sessionId, "s1")
+        let c = mock.calls[0]
+        XCTAssertEqual(c.exe, "claude"); XCTAssertEqual(c.cwd, "/repo")
+        XCTAssertEqual(Array(c.args.prefix(3)), ["-p", "--output-format", "json"])
+        let ti = c.args.firstIndex(of: "--tools").map { _ in true } ?? false
+        XCTAssertFalse(ti)                                   // 不用 --tools
+        let ai = c.args.firstIndex(of: "--allowedTools")!
+        XCTAssertEqual(c.args[ai + 1], "Bash")               // 放行全部 Bash（env 前缀命令）
+        XCTAssertTrue(c.args.contains("acceptEdits"))
+        XCTAssertTrue(c.stdin!.contains("24"))               // 窗口写进 prompt
+    }
+    func testIsErrorEnvelopeNotOk() async {
+        let job = ClaudeJob(runner: MockCommandRunner(stdout: envelope("boom", isErr: true)), serverRepoPath: "/r")
+        let o = await job.runAnalysis(windowHours: 1, trigger: "manual")
+        XCTAssertFalse(o.ok)
+    }
+    func testNonZeroExitNotOk() async {
+        let job = ClaudeJob(runner: MockCommandRunner([CommandResult(exitCode: 1, stdout: "", stderr: "x", timedOut: false)]), serverRepoPath: "/r")
+        XCTAssertFalse(await job.runAnalysis(windowHours: 1, trigger: "manual").ok)
+    }
+    func testDeployWatchPromptCarriesContext() async {
+        let mock = MockCommandRunner(stdout: envelope("ok"))
+        let job = ClaudeJob(runner: mock, serverRepoPath: "/r")
+        _ = await job.runDeployWatch(revision: "inkpal-oct20-00427-x7q",
+            deployedAt: Date(timeIntervalSince1970: 1_781_000_000), offsetLabel: "+30m",
+            isFirst: false, isFinal: true, scheduleLabels: ["+5m", "+10m", "+30m"],
+            sessionFile: "/data/watch-sessions/abc.json")
+        let stdin = mock.calls[0].stdin!
+        XCTAssertTrue(stdin.contains("inkpal-oct20-00427-x7q"))
+        XCTAssertTrue(stdin.contains("+30m"))
+        XCTAssertTrue(stdin.contains("deploy-watch"))
+        XCTAssertTrue(stdin.contains("最后一个检查点"))   // isFinal → 提示写 finalVerdict
+        XCTAssertTrue(stdin.contains("+5m"))             // 完整 schedule 标签在场
+    }
+    func testJobGateSerializes() async {
+        let gate = JobGate()
+        let first = await gate.tryAcquire(); let second = await gate.tryAcquire()
+        XCTAssertTrue(first); XCTAssertFalse(second)
+        await gate.release(); XCTAssertTrue(await gate.tryAcquire())
+    }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>7.2 跑测试确认失败</b>，<b>7.3 实现</b></div>
+<pre><code>// JobGate.swift
+// 单一全局互斥：同一时刻只跑一个 claude -p（日常分析 + 部署检查点共用）。
+// 语义是「忙时跳过」而非排队——调用方都是 timer 驱动（日常 60s tick、部署 30s tick），
+// 被跳过的任务下次 tick 自动重试，无需 FIFO 队列（单人工具，碰撞罕见）。
+// 唯一例外：手动「立即分析」忙时直接忽略并给菜单提示（见 AppState）。
+public actor JobGate {
+    private var busy = false
+    public init() {}
+    public func tryAcquire() -> Bool { if busy { return false }; busy = true; return true }
+    public func release() { busy = false }
+}
+
+// ClaudeJob.swift
+import Foundation
+
+public struct ClaudeOutcome: Sendable {
+    public var ok: Bool
+    public var exitCode: Int32
+    public var timedOut: Bool
+    public var resultText: String
+    public var sessionId: String?
+}
+
+public struct ClaudeJob: Sendable {
+    let runner: any CommandRunning
+    let serverRepoPath: String
+    public init(runner: any CommandRunning, serverRepoPath: String) {
+        self.runner = runner; self.serverRepoPath = serverRepoPath
+    }
+
+    static let args = ["-p", "--output-format", "json", "--permission-mode", "acceptEdits",
+                       "--allowedTools", "Bash", "Read", "Write", "Edit"]
+
+    public func runAnalysis(windowHours: Int, trigger: String, timeout: TimeInterval = Defaults.analysisTimeout) async -> ClaudeOutcome {
+        let prompt = """
+        运行 inkpal-error-analysis skill：分析最近 \(windowHours) 小时（trigger=\(trigger)），\
+        照常做分类/延迟/fixer/GA4 分析，并务必按 SKILL.md「结构化输出」节把结果写入 \
+        ~/Library/Application Support/InkPalMonitor/runs/<id>.json（id=本地时间戳 YYYY-MM-DDTHHmm，精确到分钟）。\
+        gcloud/bq 按 SKILL.md 的 NO_PROXY 约定调用。
+        """
+        return await runClaude(prompt, timeout: timeout)
+    }
+
+    public func runDeployWatch(revision: String, deployedAt: Date, offsetLabel: String,
+                               isFirst: Bool, isFinal: Bool, scheduleLabels: [String],
+                               sessionFile: String, timeout: TimeInterval = Defaults.analysisTimeout) async -> ClaudeOutcome {
+        let dep = ISO8601DateFormatter().string(from: deployedAt)
+        let firstNote = isFirst
+            ? "这是起始检查点：先用只读 git log/show 读该 revision 的发布日志与 diff，产出 deployContext+watchFocus，并新建含 status=watching、revision、deployedAt、schedule=\(scheduleLabels)、startedAt 的 WatchSession 骨架。"
+            : "WatchSession 文件已存在，读出后追加本检查点。"
+        let finalNote = isFinal ? "这是最后一个检查点：追加本检查点后再写 finalVerdict（对照本次改动判断部署是否健康），并把 status 改为 ended。" : ""
+        let prompt = """
+        运行 inkpal-error-analysis 的 deploy-watch 模式：观察对象 revision=\(revision)，\
+        部署时刻 deployedAt=\(dep)，当前检查点 offset=\(offsetLabel)，完整检查点计划=\(scheduleLabels)。\
+        分析从部署时刻到现在该 revision 的日志，对照基线与 watchFocus，把本检查点结果追加进 WatchSession 文件：\(sessionFile)。\
+        \(firstNote)\(finalNote)\
+        严格按 SKILL.md「deploy-watch 模式」节与 spec §4 的 WatchSession schema（字段名/枚举不得自创）。
+        """
+        return await runClaude(prompt, timeout: timeout)
+    }
+
+    private func runClaude(_ prompt: String, timeout: TimeInterval) async -> ClaudeOutcome {
+        let r = await runner.run("claude", Self.args, stdin: prompt, cwd: serverRepoPath, timeout: timeout)
+        guard r.ok else {
+            return ClaudeOutcome(ok: false, exitCode: r.exitCode, timedOut: r.timedOut, resultText: r.stderr, sessionId: nil)
+        }
+        // parse the outer JSON envelope; is_error → treat as failure
+        struct Env: Decodable { let result: String?; let session_id: String?; let is_error: Bool? }
+        if let env = try? JSONDecoder().decode(Env.self, from: Data(r.stdout.utf8)) {
+            let ok = env.is_error != true
+            return ClaudeOutcome(ok: ok, exitCode: r.exitCode, timedOut: false,
+                                 resultText: env.result ?? "", sessionId: env.session_id)
+        }
+        return ClaudeOutcome(ok: true, exitCode: 0, timedOut: false, resultText: r.stdout, sessionId: nil)
+    }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>7.4 验证</b>：<code>swift test</code>；<b>7.5 Commit</b>（经确认）：<code>git commit -m "feat(core): ClaudeJob (analysis + deploy-watch prompts) + JobGate mutex"</code></div>
+
+<h2 id="t8">Task 8：AppState + 菜单栏壳</h2>
+<p><b>Files：</b>Create <code>App/Sources/MonitorApp.swift</code>、<code>App/Sources/AppState.swift</code>、<code>App/Sources/MenuContent.swift</code>。app 层无单元测试，验证靠构建 + T12 手动。</p>
+<div class="step"><input type="checkbox"> <b>8.1 MonitorApp.swift</b></div>
+<pre><code>import SwiftUI
+import MonitorCore
+
+@main
+struct MonitorApp: App {
+    @State private var state = AppState()
+    var body: some Scene {
+        MenuBarExtra("InkPal Monitor", systemImage: state.iconName) {
+            MenuContent(state: state)
+        }
+        Settings { SettingsView() }
+    }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>8.2 AppState.swift</b></div>
+<pre><code>import AppKit
+import SwiftUI
+import MonitorCore
+
+@MainActor @Observable
+final class AppState {
+    enum Phase { case idle, running, attention }
+    var phase: Phase = .idle
+    var summary = "尚未运行"
+    var serverPort: UInt16? = nil
+
+    @ObservationIgnored @AppStorage("fireHour") var fireHour = Defaults.fireHour
+    @ObservationIgnored @AppStorage("fireMinute") var fireMinute = Defaults.fireMinute
+    @ObservationIgnored @AppStorage("serverRepoPath") var serverRepoPath = Defaults.serverRepoPath
+
+    @ObservationIgnored private let gate = JobGate()
+    @ObservationIgnored private var server: APIServer?
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var lastScheduledRun: Date? {
+        get { UserDefaults.standard.object(forKey: "lastScheduledRun") as? Date }
+        set { UserDefaults.standard.set(newValue, forKey: "lastScheduledRun") }
+    }
+
+    var iconName: String {
+        switch phase { case .idle: "chart.bar.doc.horizontal"; case .running: "arrow.triangle.2.circlepath"; case .attention: "exclamationmark.triangle.fill" }
+    }
+
+    init() {
+        Paths.ensureDirs()
+        startServer()
+        timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.checkCatchUp() }
+        }
+        Task { await preflight(); if phase != .attention { refreshSummary(); checkCatchUp() } }
+    }
+
+    private func startServer() {
+        // dev: repo web/. release: Bundle.main.resourceURL/web. Try bundle first, fall back to repo.
+        let bundleWeb = Bundle.main.resourceURL?.appendingPathComponent("web")
+        let repoWeb = URL(fileURLWithPath: serverRepoPath).deletingLastPathComponent() // placeholder; see note
+        let webRoot = (bundleWeb.flatMap { FileManager.default.fileExists(atPath: $0.appendingPathComponent("index.html").path) ? $0 : nil })
+            ?? URL(fileURLWithPath: ("~/Documents/Develop/Experiment/super-monitor/web" as NSString).expandingTildeInPath)
+        _ = repoWeb
+        let s = APIServer(webRoot: webRoot, runsDir: Paths.runsDir, watchDir: Paths.watchDir)
+        server = s
+        serverPort = try? s.start()
+    }
+
+    private func preflight() async {
+        let runner = ProcessCommandRunner(extraEnv: ProcessCommandRunner.gcloudEnv)
+        if !(await runner.run("claude", ["--version"], stdin: nil, cwd: nil, timeout: 20)).ok {
+            phase = .attention; summary = "claude CLI 不可用——检查安装与登录"
+        } else if !(await runner.run("gcloud", ["auth", "print-access-token"], stdin: nil, cwd: nil, timeout: 30)).ok {
+            phase = .attention; summary = "gcloud 未登录——请运行 gcloud auth login"
+        }
+    }
+
+    func tick() {
+        if Scheduler.isDue(now: Date(), hour: fireHour, minute: fireMinute, lastScheduledRun: lastScheduledRun) {
+            run(hours: 24, trigger: "scheduled")
+        }
+    }
+    func checkCatchUp() {
+        if Scheduler.shouldCatchUp(lastScheduledRun: lastScheduledRun, now: Date()) { run(hours: 24, trigger: "catchup") }
+    }
+    func runNow(hours: Int) { run(hours: hours, trigger: "manual") }
+    var dashboardURL: URL? { serverPort.map { URL(string: "http://127.0.0.1:\($0)/")! } }
+    func openDashboard() { if let u = dashboardURL { NSWorkspace.shared.open(u) } }
+
+    private func run(hours: Int, trigger: String) {
+        guard phase != .running else {
+            if trigger == "manual" { summary = "正在运行中，请稍候…" }   // 手动忙时给反馈（不静默丢）
+            return
+        }
+        Task {
+            guard await gate.tryAcquire() else { if trigger == "manual" { summary = "正在运行中，请稍候…" }; return }
+            defer { Task { await gate.release() } }
+            phase = .running; summary = "分析中…（\(hours)h 窗口）"
+            let before = RunStore.latestRunSummary(dir: Paths.runsDir)?.id
+            let job = ClaudeJob(runner: ProcessCommandRunner(extraEnv: ProcessCommandRunner.gcloudEnv), serverRepoPath: serverRepoPath)
+            let o = await job.runAnalysis(windowHours: hours, trigger: trigger)
+            if trigger != "manual" { lastScheduledRun = Date() }   // 按"尝试"更新，避免失败 retry 风暴
+            // 即使退出码 0 也要确认真的写出了新 run（防 "exited 0 but didn't write"）
+            let after = RunStore.latestRunSummary(dir: Paths.runsDir)?.id
+            let wrote = after != nil && after != before
+            refreshSummary(jobOK: o.ok && wrote)
+        }
+    }
+
+    func refreshSummary(jobOK: Bool = true) {
+        guard let s = RunStore.latestRunSummary(dir: Paths.runsDir) else {
+            phase = jobOK ? .idle : .attention; summary = jobOK ? "尚未运行" : "上次运行失败"; return
+        }
+        let bad = !jobOK || s.status != "ok"
+        phase = bad ? .attention : .idle
+        summary = "\(s.id.replacingOccurrences(of: "T", with: " ")) · \(Int(s.windowHours))h · "
+            + (s.status == "ok" && jobOK ? "✅ 全部正常" : "⚠️ \(s.attentionCount) 项需关注/异常")
+    }
+}</code></pre>
+<div class="callout warn"><b>startServer 的 webRoot 注意</b>：发布版打包 <code>web/</code> 进 app Resources（project.yml 的 sources 或 copy phase 加 <code>../web</code>）。开发期 Resources 没有就回退仓库 <code>web/</code> 绝对路径。T8 先用回退跑通；打包进 Resources 在 T12 收尾处理。删掉上面的 <code>repoWeb</code> 占位行（仅为说明），实际实现按此 callout。</div>
+<div class="step"><input type="checkbox"> <b>8.3 MenuContent.swift</b></div>
+<pre><code>import SwiftUI
+import MonitorCore
+
+struct MenuContent: View {
+    @Bindable var state: AppState
+    var body: some View {
+        Text(state.summary)
+        Divider()
+        Button("立即分析（1h）") { state.runNow(hours: 1) }
+        Button("立即分析（8h）") { state.runNow(hours: 8) }
+        Button("立即分析（24h）") { state.runNow(hours: 24) }
+        Divider()
+        Button("开始部署观察…") { state.beginDeployWatch() }   // T11 实现
+        Button("打开 Dashboard") { state.openDashboard() }
+        Divider()
+        SettingsLink { Text("设置…") }
+        Button("退出") { NSApp.terminate(nil) }
+    }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>8.4 生成工程 + 构建</b>（<code>beginDeployWatch</code> 在 T11 前先放一个空实现存根，使 T8 可编译）</div>
+<pre><code>cd /Users/zbn/Documents/Develop/Experiment/super-monitor/App
+xcodegen generate
+xcodebuild -project InkPalMonitor.xcodeproj -scheme InkPalMonitor -configuration Debug -derivedDataPath build build</code></pre>
+<p>Expected：<code>BUILD SUCCEEDED</code>。<strong>T8 临时存根（T9/T11 替换）</strong>：① AppState 加 <code>func beginDeployWatch() {}</code>；② 新建最小 <code>App/Sources/SettingsView.swift</code>（<code>struct SettingsView: View { var body: some View { Text("设置") } }</code>）——因为 MonitorApp 在 T8 已引用 <code>SettingsView()</code>，T9 才填真正内容。</p>
+<div class="step"><input type="checkbox"> <b>8.5 Commit</b>（经确认）：<code>git commit -m "feat(app): menu bar shell, scheduler ticks, embedded server, preflight"</code></div>
+
+<h2 id="t9">Task 9：设置页 + 登录项</h2>
+<p><b>Files：</b>Create <code>App/Sources/SettingsView.swift</code></p>
+<div class="step"><input type="checkbox"> <b>9.1 SettingsView.swift</b></div>
+<pre><code>import SwiftUI
+import ServiceManagement
+import MonitorCore
+
+struct SettingsView: View {
+    @AppStorage("fireHour") private var fireHour = Defaults.fireHour
+    @AppStorage("fireMinute") private var fireMinute = Defaults.fireMinute
+    @AppStorage("serverRepoPath") private var serverRepoPath = Defaults.serverRepoPath
+    @AppStorage("checkpointOffsets") private var checkpointOffsets = Defaults.checkpointOffsetsMinutes.map(String.init).joined(separator: ",")
+    @State private var loginItem = SMAppService.mainApp.status == .enabled
+    var body: some View {
+        Form {
+            Stepper("每日运行 — 小时：\(fireHour)", value: $fireHour, in: 0...23)
+            Stepper("每日运行 — 分钟：\(String(format: "%02d", fireMinute))", value: $fireMinute, in: 0...59)
+            TextField("server 仓库路径", text: $serverRepoPath)
+            TextField("部署观察检查点（分钟，逗号分隔）", text: $checkpointOffsets)
+            Toggle("登录时启动", isOn: $loginItem)
+                .onChange(of: loginItem) { _, on in
+                    do { try on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister() }
+                    catch { loginItem = SMAppService.mainApp.status == .enabled }
+                }
+        }.padding(20).frame(width: 420)
+    }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>9.2 构建</b>：<code>xcodebuild ... build</code> → <code>BUILD SUCCEEDED</code>；<b>9.3 Commit</b>（经确认）：<code>git commit -m "feat(app): settings (schedule, repo path, login item)"</code></div>
+
+<h2 id="t10">Task 10：SKILL.md 加 deploy-watch 模式（writer/server）</h2>
+<p><b>Files：</b>Modify <code>writer/server/.claude/skills/inkpal-error-analysis/SKILL.md</code>（实现 spec §6.2）</p>
+<div class="step"><input type="checkbox"> <b>10.1 插入新节</b>（用 Edit，锚点为现有的 <code>## 回答报告追问 (by id)</code> 行，插在其前面）</div>
+<pre><code>## deploy-watch 模式（部署观察）
+
+工具在部署后的每个检查点用 `claude -p` 触发本模式，传入 revision、deployedAt、offset（如 `+30m`）、WatchSession 文件路径。
+**复用上面全部分类/延迟/判读知识**，只是窗口、对象、输出不同。输出 WatchSession（schema 见 super-monitor spec §4）。
+
+行为：
+1. **起始检查点**（首个 offset）：用只读 `Read` + `git log` / `git show` 读该 revision 对应的发布日志（InkPal_log_server.md）与 diff，产出 `deployContext`（gitHash/commitTitle/summary）与 `watchFocus`（据 diff 重点盯哪些类别，如改了 StreamParser → 盯 变体 D/curly）。
+2. **每个检查点**：用 gcloud 拉 **deployedAt → 现在** 该 revision 的 ERROR/WARNING 日志，按已有规则分类；对照基线 rate 与 watchFocus。命中关注项 / 新 signature / 超基线 → 该 checkpoint `focusHit`/`newSignature`=true、`verdict=needs_attention`。把这个 checkpoint **追加**进 WatchSession 文件（读出原文件→加一条 checkpoint→写回；文件不存在则新建含 deployContext/watchFocus 的骨架）。
+3. **末检查点**（最后一个 offset）：写 `finalVerdict`（对照本次改动判断部署是否健康）。
+4. 失败处理同「结构化输出」节：拉不到数据则非零退出，不写降级记录。
+
+WatchSession 文件名/字段严格按 spec §4：`watch-sessions/<startTs>-<revision短名>.json`，含 id/revision/deployedAt/startedAt/status/deployContext/watchFocus/schedule/checkpoints[]/finalVerdict。
+
+</code></pre>
+<div class="step"><input type="checkbox"> <b>10.1b 扩展「按 id 答追问」节</b>（Edit 现有该节第 2 步）：追问的 id 可能是 RunRecord 也可能是 WatchSession——先查 <code>runs/&lt;id&gt;.json</code>，查不到再查 <code>watch-sessions/&lt;id&gt;.json</code>（WatchSession id 形如 <code>2026-06-13T1148-inkpal-00427</code>），按对应 schema 解读回答（spec §6.2 要求观察会话也支持追问）。</div>
+<div class="step"><input type="checkbox"> <b>10.2 静态核对</b>：字段名/枚举与 super-monitor spec §4 的 WatchSession schema 一致（checkpoints[].offset/focusHit/newSignature/verdict、finalVerdict.overallStatus）。</div>
+<div class="step"><input type="checkbox"> <b>10.3 Commit</b>（<strong>writer/server 生产仓库</strong>，经用户确认）：<code>cd /Users/zbn/Documents/Develop/OpenAI/writer/server &amp;&amp; git add .claude/skills/inkpal-error-analysis/SKILL.md &amp;&amp; git commit -m "feat(skill): deploy-watch mode (per-checkpoint WatchSession output)"</code></div>
+
+<h2 id="t11">Task 11：部署观察（工具侧）</h2>
+<p><b>Files：</b>Create <code>schema/watch-session.schema.json</code>、<code>Sources/MonitorCore/Revisions.swift</code>、<code>Sources/MonitorCore/ActiveWatch.swift</code>、<code>Tests/MonitorCoreTests/{RevisionsTests,ActiveWatchTests}.swift</code>；Create <code>App/Sources/{DeployWatch,RevisionPicker}.swift</code>；Modify <code>App/Sources/AppState.swift</code>（替换 8.4 存根）、<code>tools/validate_run.py</code>（加 schema 参数）</p>
+<div class="step"><input type="checkbox"> <b>11.0 WatchSession 契约 schema + 校验器通用化</b>：写 <code>schema/watch-session.schema.json</code>（按 spec §4 的 WatchSession 字段/枚举：id/schemaVersion/revision/deployedAt/startedAt/status[watching|ended|attention]/deployContext/watchFocus[]/schedule[]/checkpoints[{offset,at,categories[],focusHit,newSignature,verdict[ok|needs_attention],note}]/finalVerdict{overallStatus[ok|attention],text}）；给 <code>tools/validate_run.py</code> 加可选第二参 <code>--schema &lt;path&gt;</code>（默认仍 run-record），这样 T10/T11 写出的 WatchSession 也能用同一校验器把关，避免字段写偏到网页才发现。</div>
+<div class="step"><input type="checkbox"> <b>11.1 失败测试（Revisions + ActiveWatch）</b></div>
+<pre><code>import XCTest
+@testable import MonitorCore
+final class RevisionsTests: XCTestCase {
+    func testParsesGcloudJSON() async {
+        let json = """
+        [{"metadata":{"name":"inkpal-oct20-00520-k9r","creationTimestamp":"2026-06-12T22:56:00Z"}},
+         {"metadata":{"name":"inkpal-oct20-00518-wvq","creationTimestamp":"2026-06-11T16:30:00Z"}}]
+        """
+        let mock = MockCommandRunner(stdout: json)
+        let revs = await Revisions.fetch(runner: mock, limit: 5)
+        XCTAssertEqual(revs.count, 2)
+        XCTAssertEqual(revs[0].name, "inkpal-oct20-00520-k9r")
+        XCTAssertNotNil(revs[0].deployedAt)
+        let args = mock.calls[0].args.joined(separator: " ")
+        XCTAssertTrue(args.contains("run") && args.contains("revisions") && args.contains("--region"))
+    }
+    func testFetchFailureGivesEmpty() async {
+        let mock = MockCommandRunner([CommandResult(exitCode: 1, stdout: "", stderr: "auth", timedOut: false)])
+        XCTAssertTrue(await Revisions.fetch(runner: mock, limit: 5).isEmpty)
+    }
+}
+final class ActiveWatchTests: XCTestCase {
+    func testShortNameAndId() {
+        let dep = Date(timeIntervalSince1970: 1_781_000_000)
+        let w = ActiveWatch(revision: "inkpal-oct20-00427-x7q", deployedAt: dep, startedAt: dep,
+                            offsetsMinutes: [5,10,30,60,240], firedOffsets: [])
+        XCTAssertTrue(w.id.hasSuffix("-00427-x7q") || w.id.contains("00427"))
+        XCTAssertEqual(w.sessionFileName.hasSuffix(".json"), true)
+    }
+    func testRoundTripCodable() throws {
+        let dep = Date(timeIntervalSince1970: 1_781_000_000)
+        var w = ActiveWatch(revision: "r-1", deployedAt: dep, startedAt: dep, offsetsMinutes: [5,10], firedOffsets: [])
+        w.firedOffsets = [5]
+        let back = try JSONDecoder().decode(ActiveWatch.self, from: JSONEncoder().encode(w))
+        XCTAssertEqual(back, w)
+        XCTAssertFalse(w.isComplete); w.firedOffsets = [5,10]; XCTAssertTrue(w.isComplete)
+    }
+    func testReloadOnlyTriggersUnfiredOffsets() {
+        // after reload mid-session, dueCheckpoints excludes already-fired ones
+        let dep = Date(timeIntervalSince1970: 1_781_000_000)
+        let w = ActiveWatch(revision: "r", deployedAt: dep, startedAt: dep, offsetsMinutes: [5,10,30], firedOffsets: [5,10])
+        let due = Scheduler.dueCheckpoints(deployedAt: dep, now: dep.addingTimeInterval(3600),
+                                           offsetsMinutes: w.offsetsMinutes, fired: Set(w.firedOffsets))
+        XCTAssertEqual(due, [30])
+    }
+    func testOffsetLabelsAndFinal() {
+        let dep = Date(timeIntervalSince1970: 1_781_000_000)
+        let w = ActiveWatch(revision: "r", deployedAt: dep, startedAt: dep, offsetsMinutes: [5,60,240], firedOffsets: [])
+        XCTAssertEqual(w.scheduleLabels, ["+5m", "+1h", "+4h"])
+        XCTAssertTrue(w.isFinalOffset(240)); XCTAssertFalse(w.isFinalOffset(5))
+    }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>11.2 跑测试确认失败</b>，<b>11.3 实现 Revisions.swift + ActiveWatch.swift</b></div>
+<pre><code>// Revisions.swift
+import Foundation
+public struct Revision: Equatable, Sendable {
+    public var name: String
+    public var deployedAt: Date?
+}
+public enum Revisions {
+    public static func fetch(runner: any CommandRunning, limit: Int,
+                             region: String = Defaults.gcloudRegion, service: String = Defaults.gcloudService,
+                             project: String = Defaults.gcloudProject) async -> [Revision] {
+        let r = await runner.run("gcloud",
+            ["run", "revisions", "list", "--service", service, "--region", region,
+             "--project", project, "--limit", "\(limit)", "--format", "json"],
+            stdin: nil, cwd: nil, timeout: 30)
+        guard r.ok, let data = r.stdout.data(using: .utf8),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        let iso = ISO8601DateFormatter()
+        let revs = arr.compactMap { item -> Revision? in
+            guard let meta = item["metadata"] as? [String: Any], let name = meta["name"] as? String else { return nil }
+            let ts = (meta["creationTimestamp"] as? String).flatMap { iso.date(from: $0) }
+            return Revision(name: name, deployedAt: ts)
+        }
+        // newest first — gcloud list order is not guaranteed, so sort by deploy time
+        return revs.sorted { ($0.deployedAt ?? .distantPast) > ($1.deployedAt ?? .distantPast) }
+    }
+}
+
+// ActiveWatch.swift
+import Foundation
+public struct ActiveWatch: Codable, Equatable, Sendable {
+    public var revision: String
+    public var deployedAt: Date
+    public var startedAt: Date
+    public var offsetsMinutes: [Int]
+    public var firedOffsets: [Int]
+    public init(revision: String, deployedAt: Date, startedAt: Date, offsetsMinutes: [Int], firedOffsets: [Int]) {
+        self.revision = revision; self.deployedAt = deployedAt; self.startedAt = startedAt
+        self.offsetsMinutes = offsetsMinutes; self.firedOffsets = firedOffsets
+    }
+    // local formatter built on use — a shared static DateFormatter isn't Sendable under Swift 6
+    static func stamp(_ d: Date) -> String {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd'T'HHmm"; f.timeZone = .current
+        return f.string(from: d)
+    }
+    public var shortRev: String { revision.replacingOccurrences(of: "inkpal-oct20-", with: "") }
+    public var id: String { "\(Self.stamp(startedAt))-\(shortRev)" }
+    public var scheduleLabels: [String] { offsetsMinutes.map(offsetLabel) }
+    public func isFinalOffset(_ m: Int) -> Bool { m == offsetsMinutes.max() }
+    public var sessionFileName: String { "\(id).json" }
+    public var isComplete: Bool { Scheduler.allFired(offsetsMinutes: offsetsMinutes, fired: Set(firedOffsets)) }
+    public func offsetLabel(_ m: Int) -> String { m % 60 == 0 ? "+\(m/60)h" : "+\(m)m" }
+
+    // persistence of the single active session
+    static var stateFile: URL { Paths.dataDir.appendingPathComponent("active-watch.json") }
+    public static func load() -> ActiveWatch? {
+        (try? Data(contentsOf: stateFile)).flatMap { try? JSONDecoder().decode(ActiveWatch.self, from: $0) }
+    }
+    public func save() { try? JSONEncoder().encode(self).write(to: Self.stateFile) }
+    public static func clear() { try? FileManager.default.removeItem(at: stateFile) }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>11.4 验证 core</b>：<code>swift test</code></div>
+<div class="step"><input type="checkbox"> <b>11.5 DeployWatch.swift（app 侧调度器）</b></div>
+<pre><code>import Foundation
+import MonitorCore
+
+@MainActor
+final class DeployWatch {
+    enum Status { case running(String), ok(String), failed(String), ended(String) }
+    private var watch: ActiveWatch?
+    private var timer: Timer?
+    private let gate: JobGate
+    private let serverRepoPath: String
+    private let onStatus: (Status) -> Void   // drive菜单状态：running/ok/failed/ended
+    init(gate: JobGate, serverRepoPath: String, onStatus: @escaping (Status) -> Void) {
+        self.gate = gate; self.serverRepoPath = serverRepoPath; self.onStatus = onStatus
+        if let w = ActiveWatch.load(), !w.isComplete { resume(w) }   // 启动恢复未完成会话
+    }
+    var isActive: Bool { watch != nil }
+
+    func start(revision: String, deployedAt: Date, offsets: [Int] = Defaults.checkpointOffsetsMinutes) {
+        stop()   // never run two sessions / two timers at once
+        let w = ActiveWatch(revision: revision, deployedAt: deployedAt, startedAt: Date(),
+                            offsetsMinutes: offsets, firedOffsets: [])
+        w.save(); resume(w)
+    }
+    private func resume(_ w: ActiveWatch) {
+        timer?.invalidate()
+        watch = w
+        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.fireDue() }
+        }
+        Task { await fireDue() }
+    }
+    func stop() { timer?.invalidate(); timer = nil; watch = nil; ActiveWatch.clear() }
+
+    private func fireDue() async {
+        guard var w = watch else { return }
+        let due = Scheduler.dueCheckpoints(deployedAt: w.deployedAt, now: Date(),
+                                           offsetsMinutes: w.offsetsMinutes, fired: Set(w.firedOffsets))
+        guard let next = due.first else { if w.isComplete { stop() }; return }
+        guard await gate.tryAcquire() else { return }   // busy → next 30s tick retries
+        defer { Task { await gate.release() } }
+        let label = w.offsetLabel(next)
+        onStatus(.running("部署观察 \(w.shortRev) \(label)…"))   // spec §5.4：检查点进行中 = 运行中
+        let job = ClaudeJob(runner: ProcessCommandRunner(extraEnv: ProcessCommandRunner.gcloudEnv), serverRepoPath: serverRepoPath)
+        let file = Paths.watchDir.appendingPathComponent(w.sessionFileName).path
+        let o = await job.runDeployWatch(revision: w.revision, deployedAt: w.deployedAt,
+                                         offsetLabel: label, isFirst: w.firedOffsets.isEmpty,
+                                         isFinal: w.isFinalOffset(next), scheduleLabels: w.scheduleLabels, sessionFile: file)
+        // mark fired ONLY if the checkpoint succeeded AND the session file got the offset — else leave due, retry next tick
+        let wrote = o.ok && Self.sessionHasOffset(file, label)
+        guard wrote else { onStatus(.failed("部署观察 \(label) 失败，将在下个 tick 重试")); return }
+        w.firedOffsets.append(next); w.save(); watch = w
+        if w.isComplete { onStatus(.ended("部署观察 \(w.shortRev) 已完成")); stop() }
+        else { onStatus(.ok("部署观察 \(w.shortRev) · \(label) 完成")) }
+    }
+    static func sessionHasOffset(_ path: String, _ offsetLabel: String) -> Bool {
+        guard let d = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let cps = obj["checkpoints"] as? [[String: Any]] else { return false }
+        return cps.contains { ($0["offset"] as? String) == offsetLabel }
+    }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>11.6 接进 AppState + revision 选择器</b>：把 8.4 的 <code>beginDeployWatch()</code> 存根替换为——取最近 5 个 revision，弹一个独立窗口（菜单栏菜单不能 sheet）列出名称+部署时间供选，确认后 start；offsets 从设置解析（坏值回退默认）。AppState 持有一个 <code>DeployWatch</code>（复用 <code>gate</code>）。<code>MonitorApp</code> 加 <code>WindowGroup(id:"revPicker")</code>，<code>beginDeployWatch</code> 取完 revision 后 <code>openWindow(id:"revPicker")</code>。</div>
+<pre><code>// AppState 增量：
+@ObservationIgnored private lazy var deployWatch = DeployWatch(
+    gate: gate, serverRepoPath: serverRepoPath, onStatus: { [weak self] st in self?.applyWatchStatus(st) })
+var revisionChoices: [Revision] = []        // 绑定给 RevisionPicker 窗口
+var showRevisionPicker = false
+
+func applyWatchStatus(_ st: DeployWatch.Status) {
+    switch st {
+    case .running(let m): phase = .running; summary = m
+    case .failed(let m): phase = .attention; summary = "⚠️ " + m
+    case .ok(let m): phase = .idle; summary = m
+    case .ended(let m): phase = .idle; summary = m
+    }
+}
+
+private func parsedOffsets() -> [Int] {
+    let raw = UserDefaults.standard.string(forKey: "checkpointOffsets") ?? ""
+    let parsed = raw.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }.filter { $0 > 0 }
+    return parsed.isEmpty ? Defaults.checkpointOffsetsMinutes : parsed.sorted()
+}
+func beginDeployWatch() {
+    Task {
+        revisionChoices = await Revisions.fetch(runner: ProcessCommandRunner(extraEnv: ProcessCommandRunner.gcloudEnv), limit: 5)
+        showRevisionPicker = !revisionChoices.isEmpty
+    }
+}
+func confirmDeployWatch(_ rev: Revision) {
+    showRevisionPicker = false
+    deployWatch.start(revision: rev.name, deployedAt: rev.deployedAt ?? Date(), offsets: parsedOffsets())
+}</code></pre>
+<p><code>RevisionPicker.swift</code>：菜单栏 app 的菜单不能弹 sheet——用一个独立 <code>Window</code> scene（<code>WindowGroup(id:"revPicker")</code>）。<strong>注意</strong>：<code>openWindow</code> 是 SwiftUI <code>@Environment</code>，不能从 AppState 直接调——让 <code>MenuContent</code> 持有 <code>@Environment(\.openWindow)</code>，「开始部署观察」按钮里先 <code>await state.beginDeployWatch()</code>（拉 revision，填 <code>revisionChoices</code>）再 <code>openWindow(id:"revPicker")</code>。窗口里 <code>List(state.revisionChoices)</code> 显示 name + 部署时间，点选调 <code>state.confirmDeployWatch(rev)</code> 并关窗。MenuContent 的「开始部署观察」调 <code>beginDeployWatch()</code>。</p>
+<div class="step"><input type="checkbox"> <b>11.7 构建 + core 测试</b>：<code>swift test</code> 全过；<code>xcodebuild ... build</code> → <code>BUILD SUCCEEDED</code></div>
+<div class="step"><input type="checkbox"> <b>11.8 Commit</b>（super-monitor，经确认）：<code>git commit -m "feat: deploy-watch (revision picker, checkpoint scheduler, resume, success-gated fire)"</code></div>
+
+<h2 id="t12">Task 12：端到端手动验证</h2>
+<p><b>前提</b>：终端 <code>claude --version</code>、<code>gcloud auth print-access-token</code> 可用。</p>
+<div class="step"><input type="checkbox"> <b>12.1 打包 web/ 进 Resources</b>：在 App/project.yml 给 target 加 copy——把仓库 <code>../web</code> 作为资源拷进 bundle（<code>resources: [../web]</code> 或显式 copyFiles phase），重新 <code>xcodegen generate</code> + 构建。确认 <code>Bundle.main.resourceURL/web/index.html</code> 存在。</div>
+<div class="step"><input type="checkbox"> <b>12.2 启动 app</b>：<code>open App/build/Build/Products/Debug/InkPalMonitor.app</code> → 菜单栏出现图标；preflight 通过则非红点。</div>
+<div class="step"><input type="checkbox"> <b>12.3 打开 Dashboard</b>：菜单「打开 Dashboard」→ 浏览器开 <code>http://127.0.0.1:&lt;port&gt;/</code>，网页加载，读 <code>/api/runs.json</code> 显示**已有的真实 run**（T4 那条 2026-06-13T1118），顶栏无「示例数据」徽章。</div>
+<div class="step"><input type="checkbox"> <b>12.4 立即分析（1h）</b>：菜单点「立即分析（1h）」→ 图标转运行中 → 完成后 <code>runs/</code> 多一条、菜单摘要更新、刷新网页能看到新点。</div>
+<div class="step"><input type="checkbox"> <b>12.5 补跑</b>：<code>defaults delete dev.bonan.InkPalMonitor lastScheduledRun</code> 后重启 app → 应自动触发一次 24h catchup（图标转运行中）。</div>
+<div class="step"><input type="checkbox"> <b>12.6 部署观察</b>：菜单「开始部署观察」→ 默认最新 revision 启动；<code>+5m</code> 到点后 <code>watch-sessions/</code> 出现文件、网页「部署观察」view 显示该会话与首个检查点。（为快速验证可临时把 offsets 改为 <code>[1,2]</code> 分钟。）</div>
+<div class="step"><input type="checkbox"> <b>12.7 失败可见性</b>：临时改 server repo 路径为错误值 → 立即分析应失败、菜单栏红点 + 摘要提示。改回。</div>
+<div class="step"><input type="checkbox"> <b>12.8 Commit</b>（如 12.1 改了 project.yml 等；经确认）：<code>git commit -m "chore: bundle web/ into app resources; e2e verified"</code></div>
+
+<h2 id="review">自检（spec 覆盖 / 占位 / 一致性）</h2>
+<table>
+  <tr><th>Spec 节</th><th>覆盖任务</th></tr>
+  <tr><td>§5.1 调度（每日/补跑/手动/互斥）</td><td>T4（决策）、T7（JobGate）、T8（timer/wake/runNow）</td></tr>
+  <tr><td>§5.1 部署观察检查点调度（自定义 offsets）</td><td>T4（dueCheckpoints）、T11（DeployWatch timer + resume）</td></tr>
+  <tr><td>§5.2 claude -p 调用（allowedTools "Bash"/cwd/超时）</td><td>T3（timeout）、T7（args/cwd/prompt）</td></tr>
+  <tr><td>§5.3 内嵌 server（静态 + /api 两路由）</td><td>T6（APIServer）、T5（聚合）</td></tr>
+  <tr><td>§5.4 状态（图标三态/摘要/preflight）</td><td>T8（phase/summary/preflight/refreshSummary）</td></tr>
+  <tr><td>§6.2 deploy-watch 模式（skill 侧）</td><td>T10（SKILL.md）、T7（deploy-watch prompt）、T11（触发）</td></tr>
+  <tr><td>§4 /api 暴露 RunRecord + WatchSession</td><td>T5 + T6（两个聚合路由）</td></tr>
+  <tr><td>revision 选择（最近 5）</td><td>T11（Revisions.fetch；选择器 UI 作收尾增量）</td></tr>
+  <tr><td>登录项常驻</td><td>T9（SMAppService）</td></tr>
+</table>
+<p><b>一致性</b>：<code>CommandRunning.run</code> 五参签名贯穿 T3/T7/T11；<code>ClaudeJob</code> 用 <code>--allowedTools "Bash"</code>（与已验证 T4 命令、spec §5.2 一致，非 <code>--max-turns</code>/非细粒度）；<code>JobGate</code> 被日常分析（T8）与部署观察（T11）共用，忙时跳过 + timer 重试；<code>Paths</code>/<code>Defaults</code> 单一来源；网页 <code>/api</code> 契约与 Plan B 一致。<b>占位扫描</b>：T8 的 <code>beginDeployWatch</code>/<code>SettingsView</code> 存根明确在 T9/T11 替换、<code>repoWeb</code> 占位行明确删除；其余无 TBD。</p>
+<p><b>Codex review 采纳记录（2026-06-13）</b>：已修——Swift 6 language mode + strict concurrency（T1，否则 Sendable 标注是空的）；CommandRunner 超时 watchdog 改 <code>RunningProcess</code> 锁保护 + terminationHandler（消除 didTimeout 跨队列竞态与 Process 捕获，T3）；APIServer 等 <code>.ready</code> 再返回端口 + 累积到 <code>\r\n\r\n</code> 再解析（T6）；deploy-watch prompt 加 isFirst/isFinal/scheduleLabels（T7，让 skill 可靠写 skeleton/finalVerdict/schedule）；by-id 追问扩展到 watch-sessions/（T10）；分析/检查点成功才认（校验写出了新 run / session 含该 offset，否则失败留 due + 红点，T8/T11）；Revisions 按部署时间降序（T11）；ActiveWatch 用局部 POSIX formatter（非共享 static，Swift 6 安全）；DeployWatch start 先 stop 防重复 timer；revision 选择器 + 检查点 offsets 设置补齐（T9/T11）；SettingsView 存根修 T8 构建顺序；WatchSession schema + 校验器通用化（T11.0）。已拒（带理由）——JobGate 改 FIFO 排队队列（单人工具、timer 自重试，忙时跳过足够，过度工程）；部署观察 skeleton 由工具写（保持 skill 为 WatchSession 唯一写入方，工具只传 isFirst 让 skill 写）。<b>Round 2 已修</b>：APIServer ready 标志改 <code>ReadyBox</code>（锁保护跨队列，Swift 6 安全）；DeployWatch 回调改 <code>onStatus(running/ok/failed/ended)</code>，检查点进行中置 .running、失败置 .attention 红点；CommandRunner drain 移到 run() 成功后（避免 run 抛错时后台读 pipe 卡死）；timeoutTerminate 加 <code>status==nil && proc.isRunning</code> 守卫消除超时误报；isFinalOffset 改方法；revision picker 明确独立 <code>WindowGroup(id:"revPicker")</code>+openWindow；加分片 HTTP header 集成测试。<b>Round 2 已拒</b>：T8 再加 mtime 校验（互斥 + 多分钟运行使同分钟 id 碰撞不可能，before/after id 比较已足够）。<b>风险点</b>：APIServer 的 NWListener loopback 绑定是最不确定处——T6 用真实 URLSession 集成测试兜底；若 <code>requiredLocalEndpoint</code> 行为异常，回退绑 <code>.any</code> + 每连接校验 remote 为 loopback。</p>
+
+</main>
+</div>
+</body>
+</html>
+
+</main>
+</div>
+</body>
+</html>

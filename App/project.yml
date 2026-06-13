@@ -1,0 +1,19 @@
+name: InkPalMonitor
+options: { bundleIdPrefix: dev.bonan, deploymentTarget: { macOS: "14.0" } }
+packages:
+  MonitorCore: { path: .. }
+targets:
+  InkPalMonitor:
+    type: application
+    platform: macOS
+    sources: [Sources]
+    dependencies:
+      - package: MonitorCore
+        product: MonitorCore
+    settings:
+      base: { CODE_SIGN_IDENTITY: "-", ENABLE_HARDENED_RUNTIME: NO, SWIFT_VERSION: "6.0", SWIFT_STRICT_CONCURRENCY: complete }
+    info:
+      path: Info.plist
+      properties:
+        LSUIElement: true
+        CFBundleDisplayName: InkPal Monitor
