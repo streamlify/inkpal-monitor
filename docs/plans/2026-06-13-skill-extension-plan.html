@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Super Monitor — Plan A：Skill 扩展（结构化 JSON 输出）</title>
+<style>
+  body { margin:0; font-family:-apple-system,"PingFang SC",sans-serif; color:#1d1d1f; background:#fafafa; line-height:1.65; }
+  .layout{display:flex} nav{width:260px;flex-shrink:0;position:sticky;top:0;height:100vh;overflow-y:auto;background:#fff;border-right:1px solid #e2e2e2;padding:20px 14px;font-size:13px}
+  nav a{display:block;padding:4px 8px;color:#1d1d1f;text-decoration:none;border-radius:6px} nav a:hover{background:#eef4fb;color:#0a66c2}
+  main{flex:1;max-width:900px;padding:36px 44px 80px}
+  h1{font-size:25px;margin-bottom:4px} h2{font-size:20px;margin:40px 0 10px;padding-bottom:6px;border-bottom:2px solid #0a66c2} h3{font-size:15.5px;margin:22px 0 6px}
+  p,li{font-size:14px} table{border-collapse:collapse;width:100%;background:#fff;font-size:13px;margin:12px 0}
+  th,td{border:1px solid #e2e2e2;padding:6px 10px;text-align:left;vertical-align:top} th{background:#f0f3f7}
+  pre{background:#f4f4f6;border:1px solid #e2e2e2;border-radius:8px;padding:12px 14px;overflow-x:auto;font-size:12.5px;line-height:1.5}
+  code{font-family:"SF Mono",Menlo,monospace;font-size:.92em;background:#f4f4f6;padding:1px 4px;border-radius:4px} pre code{background:none;padding:0}
+  .callout{border-left:4px solid #0a66c2;background:#eef4fb;padding:8px 14px;border-radius:0 8px 8px 0;margin:12px 0;font-size:13.5px}
+  .callout.warn{border-color:#d97706;background:#fdf3e3}
+  .step{margin:9px 0} .step input{margin-right:8px} .step b{font-size:14px}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <a href="#header">计划头</a>
+  <a href="#repos">两个仓库</a>
+  <a href="#files">文件结构</a>
+  <a href="#t1">T1 脚手架 + RunRecord schema</a>
+  <a href="#t2">T2 校验脚本 + 自测</a>
+  <a href="#t3">T3 SKILL.md 加结构化输出</a>
+  <a href="#t4">T4 headless 真实验证</a>
+  <a href="#review">自检记录</a>
+</nav>
+<main>
+
+<h1 id="header">Super Monitor — Plan A：Skill 扩展（结构化 JSON 输出）</h1>
+<div class="callout">
+<b>For agentic workers：</b>REQUIRED SUB-SKILL：superpowers:subagent-driven-development（推荐）或 superpowers:executing-plans，逐任务执行。步骤用复选框跟踪。<br>
+<b>Git 规则（最高优先级）：</b>commit 步骤<strong>不得由 subagent 直接执行</strong>——主会话在任务验收后向用户请求确认，获准后才 commit；每次单独请求。<strong>注意有两个仓库</strong>（见下），commit 前确认在对的仓库里。
+</div>
+<p><b>Goal：</b>让 <code>inkpal-error-analysis</code> skill 在分析完成后（交互式与 headless 都）确定性地写出一个符合 RunRecord schema 的 JSON 到统一数据目录，作为 Super Monitor 网页与菜单栏工具的唯一数据源；并在 super-monitor 仓库建立机器可读 schema + 校验脚本作为契约与回归手段。</p>
+<p><b>Architecture：</b>契约先行——先把 RunRecord schema 固化为机器可读文件 + 一个 stdlib 校验器（可重复验证任意 RunRecord），再据此扩展 SKILL.md 增加「写 JSON」一节，最后用真实 headless 运行产出一条 RunRecord 并校验通过、留作后续网页/工具开发的样本。</p>
+<p><b>Tech Stack：</b>JSON Schema（draft-07 子集）、Python 3.13 stdlib（校验器，无 pip 依赖）、Markdown（SKILL.md 编辑）、claude CLI headless。</p>
+<p><b>Spec：</b><code>super-monitor/docs/specs/2026-06-13-super-monitor-design.html</code>（本计划覆盖 §4 契约 + §6 Skill 扩展）。</p>
+
+<h2 id="repos">两个仓库（commit 时务必分清）</h2>
+<table>
+  <tr><th>仓库</th><th>路径</th><th>本计划在此的改动</th></tr>
+  <tr><td>super-monitor（新建）</td><td><code>~/Documents/Develop/Experiment/super-monitor</code></td><td>T1 schema、T2 校验器、T4 样本 JSON</td></tr>
+  <tr><td>writer/server（现有生产仓库）</td><td><code>~/Documents/Develop/OpenAI/writer/server</code></td><td>T3 编辑 SKILL.md（<strong>这是生产仓库，commit 格外谨慎</strong>）</td></tr>
+</table>
+<div class="callout">已确认前提：python3 = <code>/opt/homebrew/bin/python3</code> (3.13.7)；jq 可用；SKILL.md 存在；writer/server 在 <code>master</code>；数据目录 <code>~/Library/Application Support/InkPalMonitor/</code> 已存在。</div>
+
+<h2 id="files">文件结构</h2>
+<pre><code>super-monitor/
+  schema/run-record.schema.json    # T1：契约的机器可读权威定义（draft-07 子集）
+  tools/validate_run.py            # T2：stdlib 迷你校验器（type/required/properties/items/enum/const）
+  tools/test_validate.py           # T2：校验器自测（合法 + 各类非法变体）
+  docs/sample-runs/                # T4：真实 headless 跑出的 RunRecord，供网页/工具开发当样本
+  .gitignore
+
+writer/server/.claude/skills/inkpal-error-analysis/
+  SKILL.md                         # T3：新增「## 结构化输出」节 + 一条 Hard rule</code></pre>
+
+<h2 id="t1">Task 1：super-monitor 脚手架 + RunRecord schema</h2>
+<p><b>Files：</b>Create <code>super-monitor/.gitignore</code>、<code>super-monitor/schema/run-record.schema.json</code></p>
+<div class="step"><input type="checkbox"> <b>1.1 git init</b>（docs/ 已存在，一并纳入）</div>
+<pre><code>cd /Users/zbn/Documents/Develop/Experiment/super-monitor
+git init -b master</code></pre>
+<div class="step"><input type="checkbox"> <b>1.2 .gitignore</b></div>
+<pre><code>.DS_Store
+__pycache__/
+*.pyc
+.build/
+DerivedData/</code></pre>
+<div class="step"><input type="checkbox"> <b>1.3 写 schema/run-record.schema.json</b>（与 spec §4 逐字段一致；核心 10 字段 required，数据段 latency/fixers/ga4/fetchNotes 可缺省——缺失本身是有意义的信号，网页须容错）</div>
+<pre><code>{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "RunRecord",
+  "type": "object",
+  "required": ["id","schemaVersion","startedAt","window","trigger","revision","status","errorCategories","attentionItems","comparisonNote"],
+  "properties": {
+    "id":            { "type": "string" },
+    "schemaVersion": { "const": 1 },
+    "startedAt":     { "type": "string" },
+    "window": {
+      "type": "object",
+      "required": ["startUTC","endUTC","hours"],
+      "properties": {
+        "startUTC": { "type": "string" },
+        "endUTC":   { "type": "string" },
+        "hours":    { "type": "number" }
+      }
+    },
+    "trigger":  { "enum": ["scheduled","manual","catchup"] },
+    "revision": { "type": "string" },
+    "status":   { "enum": ["ok","attention","partial"] },
+    "fetchNotes": { "type": "string" },
+    "errorCategories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name","count","ratePerHour","trend","userImpact","verdict"],
+        "properties": {
+          "name":        { "type": "string" },
+          "count":       { "type": "integer" },
+          "ratePerHour": { "type": "number" },
+          "trend":       { "enum": ["up","down","flat","new","gone","new_baseline"] },
+          "userImpact":  { "type": "string" },
+          "verdict":     { "enum": ["needs_attention","stable_acceptable","resolved"] }
+        }
+      }
+    },
+    "attentionItems": { "type": "array", "items": { "type": "string" } },
+    "latency": {
+      "type": ["object","null"],
+      "properties": {
+        "p50s": { "type": ["number","null"] },
+        "p95s": { "type": ["number","null"] },
+        "p99s": { "type": ["number","null"] },
+        "slowStreamCount": { "type": "integer" },
+        "slowestLane": {
+          "type": ["object","null"],
+          "properties": {
+            "model":     { "type": "string" },
+            "provider":  { "type": "string" },
+            "tps":       { "type": ["number","null"] },
+            "durationS": { "type": "number" }
+          }
+        },
+        "reading": { "type": "string" }
+      }
+    },
+    "fixers": {
+      "type": ["object","null"],
+      "properties": {
+        "unescapedFired": { "type": "integer" },
+        "curlyFired":     { "type": "integer" },
+        "passthrough":    { "type": "integer" }
+      }
+    },
+    "ga4": {
+      "type": ["object","null"],
+      "properties": {
+        "exceptions":       { "type": "object" },
+        "firstCharBuckets": { "type": "object" },
+        "tokenByTier":      { "type": "object" },
+        "creditConsume":    { "type": "integer" },
+        "creditUsed":       { "type": "integer" }
+      }
+    },
+    "comparisonNote": { "type": "string" }
+  }
+}</code></pre>
+<div class="step"><input type="checkbox"> <b>1.4 验证是合法 JSON</b></div>
+<pre><code>python3 -c "import json; json.load(open('schema/run-record.schema.json')); print('schema OK')"</code></pre>
+<p>Expected：<code>schema OK</code></p>
+<div class="step"><input type="checkbox"> <b>1.5 Commit</b>（super-monitor 仓库，经用户确认）：<code>git add -A && git commit -m "feat: RunRecord JSON schema (the skill→web contract)"</code></div>
+
+<h2 id="t2">Task 2：stdlib 校验脚本 + 自测</h2>
+<p><b>Files：</b>Create <code>super-monitor/tools/validate_run.py</code>、<code>super-monitor/tools/test_validate.py</code></p>
+<p>迷你 JSON-Schema 校验器：只实现我们用到的子集（type 含可空数组、required、properties、additionalProperties、items、enum、const）。单一事实源是 schema 文件；校验器是通用引擎，读 schema 验证任意 RunRecord。</p>
+<div class="step"><input type="checkbox"> <b>2.1 先写自测（失败测试）</b> <code>tools/test_validate.py</code></div>
+<pre><code>import json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from validate_run import validate, load_schema
+
+SCHEMA = load_schema()
+
+def errs(inst):
+    e = []
+    validate(inst, SCHEMA, "$", e)
+    return e
+
+VALID = {
+    "id": "2026-06-13T1203", "schemaVersion": 1, "startedAt": "2026-06-13T02:03:00Z",
+    "window": {"startUTC": "2026-06-12T02:03:00Z", "endUTC": "2026-06-13T02:03:00Z", "hours": 24},
+    "trigger": "scheduled", "revision": "inkpal-oct20-00187-abc", "status": "ok",
+    "errorCategories": [{"name": "变体 D（转义终结符）", "count": 4, "ratePerHour": 0.17,
+                         "trend": "flat", "userImpact": "尾部乱码或回退原始 JSON",
+                         "verdict": "stable_acceptable"}],
+    "attentionItems": [],
+    "latency": {"p50s": 6.1, "p95s": 42.0, "p99s": 88.0, "slowStreamCount": 3,
+                "slowestLane": {"model": "glm-4.6", "provider": "novita", "tps": 1.2, "durationS": 152},
+                "reading": "p95 高但 Slow Stream 少 = 长内容非性能问题"},
+    "fixers": {"unescapedFired": 12, "curlyFired": 2, "passthrough": 30},
+    "ga4": {"exceptions": {"exception_story_parse": {"incomplete": 7, "empty": 2}},
+            "firstCharBuckets": {"2s": 350, "5_10s": 180}, "tokenByTier": {"Pro": 500},
+            "creditConsume": 120, "creditUsed": 80},
+    "comparisonNote": "与上期持平",
+}
+
+def clone(): return json.loads(json.dumps(VALID))
+
+# 合法记录 → 零错误
+assert errs(VALID) == [], errs(VALID)
+# 缺 required 字段
+b = clone(); del b["id"]; assert any("id" in x for x in errs(b)), "应报缺 id"
+# 错误的 enum 值
+b = clone(); b["trigger"] = "hourly"; assert errs(b), "应报 trigger enum 非法"
+# 错误的 const
+b = clone(); b["schemaVersion"] = 2; assert errs(b), "应报 schemaVersion const 非法"
+# 类型错误：count 是字符串
+b = clone(); b["errorCategories"][0]["count"] = "4"; assert errs(b), "应报 count 类型错误"
+# bool 不能当 integer（Python 中 bool 是 int 子类，校验器须挡住）
+b = clone(); b["errorCategories"][0]["count"] = True; assert errs(b), "应报 bool 非 integer"
+# 嵌套数组项缺字段
+b = clone(); del b["errorCategories"][0]["verdict"]; assert any("verdict" in x for x in errs(b))
+# 可空字段：ga4 = null 合法
+b = clone(); b["ga4"] = None; assert errs(b) == [], errs(b)
+# 可空字段：latency = null 合法（数据源失败场景）
+b = clone(); b["latency"] = None; assert errs(b) == [], errs(b)
+# 可缺省字段：整段省略 latency/fixers/ga4/fetchNotes 仍合法
+b = clone()
+for k in ("latency", "fixers", "ga4"): b.pop(k, None)
+assert errs(b) == [], errs(b)
+# slowestLane = null（无 Slow Stream）合法
+b = clone(); b["latency"]["slowestLane"] = None; assert errs(b) == [], errs(b)
+
+print("all validator tests passed")</code></pre>
+<div class="step"><input type="checkbox"> <b>2.2 跑测试确认失败</b>：<code>python3 tools/test_validate.py</code> → Expected：<code>ModuleNotFoundError</code> 或 <code>ImportError: cannot import name 'validate'</code>（validate_run.py 尚不存在）</div>
+<div class="step"><input type="checkbox"> <b>2.3 写 validate_run.py</b></div>
+<pre><code>#!/usr/bin/env python3
+"""Validate a RunRecord JSON file against schema/run-record.schema.json.
+
+Stdlib-only mini JSON-Schema validator covering the subset this project uses:
+type (including arrays for nullable), required, properties, additionalProperties,
+items, enum, const. Exit 0 = valid, 1 = invalid, 2 = usage error.
+"""
+import json
+import os
+import sys
+
+TYPE_MAP = {
+    "object": dict, "array": list, "string": str,
+    "number": (int, float), "integer": int, "boolean": bool, "null": type(None),
+}
+
+
+def _type_ok(instance, t):
+    # bool is a subclass of int in Python; reject True/False for integer/number
+    if t in ("integer", "number") and isinstance(instance, bool):
+        return False
+    return isinstance(instance, TYPE_MAP[t])
+
+
+def validate(instance, schema, path, errors):
+    if "const" in schema and instance != schema["const"]:
+        errors.append(f"{path}: expected const {schema['const']!r}, got {instance!r}")
+        return
+    if "enum" in schema and instance not in schema["enum"]:
+        errors.append(f"{path}: {instance!r} not in enum {schema['enum']}")
+        return
+    if "type" in schema:
+        types = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+        if not any(_type_ok(instance, t) for t in types):
+            errors.append(f"{path}: expected type {types}, got {type(instance).__name__}")
+            return  # type wrong: deeper checks are meaningless
+    if isinstance(instance, dict):
+        for key in schema.get("required", []):
+            if key not in instance:
+                errors.append(f"{path}: missing required key '{key}'")
+        props = schema.get("properties", {})
+        addl = schema.get("additionalProperties")
+        for key, val in instance.items():
+            if key in props:
+                validate(val, props[key], f"{path}.{key}", errors)
+            elif isinstance(addl, dict):
+                validate(val, addl, f"{path}.{key}", errors)
+    if isinstance(instance, list) and "items" in schema:
+        for i, el in enumerate(instance):
+            validate(el, schema["items"], f"{path}[{i}]", errors)
+
+
+def load_schema():
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, "..", "schema", "run-record.schema.json")) as f:
+        return json.load(f)
+
+
+def main():
+    if len(sys.argv) != 2:
+        print("usage: validate_run.py &lt;run-record.json&gt;", file=sys.stderr)
+        sys.exit(2)
+    schema = load_schema()
+    with open(sys.argv[1]) as f:
+        instance = json.load(f)
+    errors = []
+    validate(instance, schema, "$", errors)
+    if errors:
+        print(f"INVALID: {sys.argv[1]}")
+        for e in errors:
+            print("  " + e)
+        sys.exit(1)
+    print(f"VALID: {sys.argv[1]}")
+
+
+if __name__ == "__main__":
+    main()</code></pre>
+<div class="step"><input type="checkbox"> <b>2.4 跑测试确认通过</b>：<code>python3 tools/test_validate.py</code> → Expected：<code>all validator tests passed</code></div>
+<div class="step"><input type="checkbox"> <b>2.5 冒烟 CLI</b>：把上面 VALID 记录写到 <code>/tmp/good.json</code> 再 <code>python3 tools/validate_run.py /tmp/good.json</code> → Expected：<code>VALID: /tmp/good.json</code></div>
+<div class="step"><input type="checkbox"> <b>2.6 Commit</b>（super-monitor 仓库，经用户确认）：<code>git add -A && git commit -m "feat: stdlib RunRecord validator + self-tests"</code></div>
+
+<h2 id="t3">Task 3：SKILL.md 加「结构化输出」节</h2>
+<p><b>Files：</b>Modify <code>writer/server/.claude/skills/inkpal-error-analysis/SKILL.md</code></p>
+<p>现有 fetch/classify/analyze/写 Obsidian/inline 显示全部<strong>不动</strong>，只新增一节输出 + 一条 Hard rule。字段值全部复用已完成的分析，不重算。</p>
+<div class="step"><input type="checkbox"> <b>3.1 插入新节</b>：用 Edit，以现有的 <code>## Invocation modes</code> 行作锚点，在其<strong>前面</strong>插入下面整节（保持文件其余部分不变）</div>
+<pre><code>## 结构化输出 (runs/&lt;id&gt;.json) — Super Monitor 数据源
+
+分析完成后（**交互式与 headless 都必须执行**），在写 Obsidian 周报、inline 显示之外，
+再把本次结果序列化成一个 RunRecord JSON 写到统一数据目录，供 Super Monitor 网页读取画历史趋势。
+
+**路径**：`~/Library/Application Support/InkPalMonitor/runs/&lt;id&gt;.json`
+- `&lt;id&gt;` = 本次运行的本地时间戳 `YYYY-MM-DDTHHmm`（与 Obsidian 条目标题日期时间对应，如 `2026-06-13T1203`）。
+- 目录不存在先创建：`mkdir -p "$HOME/Library/Application Support/InkPalMonitor/runs"`。
+
+**写法**：用 Write 工具直接写该文件（headless 下不要依赖任何交互确认）。
+
+**schema**（权威定义见 super-monitor spec §4 / `run-record.schema.json`；字段值取自上面已完成的分析，**不要重算**）。
+下面是带注释的模板说明，**实际写入的是合法 JSON，不含注释**：
+
+```jsonc
+{
+  "id": "2026-06-13T1203",              // = 文件名（不含 .json），本地时间戳
+  "schemaVersion": 1,                    // 固定 1
+  "startedAt": "2026-06-13T02:03:00Z",   // 运行开始的 UTC 时间
+  "window": { "startUTC": "...", "endUTC": "...", "hours": 24 },  // 本次分析窗口
+  "trigger": "scheduled",                // scheduled | manual | catchup（headless 定时默认 scheduled）
+  "revision": "inkpal-oct20-00187-abc",  // 当前部署 revision（日志里字典序最大那个）
+  "status": "ok",                        // ok（无需关注）| attention（有需关注项）| partial（数据源缺失）
+  "fetchNotes": "GA4 跳过（窗口<24h）",   // 可选；列缺失/跳过的数据源，无则省略整个字段
+
+  "errorCategories": [                   // 「分类」表每一类一条；trend/verdict 用分析里已定的判定
+    { "name": "变体 D（转义终结符）", "count": 4, "ratePerHour": 0.17,
+      "trend": "flat",                   // up|down|flat|new|gone|new_baseline（首次运行用 new_baseline）
+      "userImpact": "尾部乱码或回退原始 JSON",
+      "verdict": "stable_acceptable" }   // needs_attention|stable_acceptable|resolved
+  ],
+  "attentionItems": [ "07:42 出现 3 起 degenerate loop（kimi/DigitalOcean），上期 0" ],  // 「需关注」节；正常则 []
+
+  "latency": {                           // 延迟节；整段无数据（拉取失败）则置 null
+    "p50s": 6.1, "p95s": 42.0, "p99s": 88.0,   // 秒；单个百分位无数据可置 null
+    "slowStreamCount": 3,
+    "slowestLane": { "model": "glm-4.6", "provider": "novita", "tps": 1.2, "durationS": 152 },  // 无 Slow Stream 时置 null
+    "reading": "p95 高但 Slow Stream 少 = 长内容非性能问题"
+  },
+
+  "fixers": { "unescapedFired": 12, "curlyFired": 2, "passthrough": 30 },  // Fixer 健康节；无数据置 null
+
+  "ga4": {                               // 客户端节；**仅 ≥24h 窗口才有，短窗口(1h/8h)置 null**
+    "exceptions": { "exception_story_parse": { "incomplete": 7, "empty": 2 } },
+    "firstCharBuckets": { "2s": 350, "5_10s": 180 },
+    "tokenByTier": { "Pro": 500 },
+    "creditConsume": 120, "creditUsed": 80
+  },
+
+  "comparisonNote": "与上期持平"          // 「与上期对比」节的一句话
+}
+```
+
+写完后在 inline 输出末尾追加一行：`✅ RunRecord 已写入 runs/&lt;id&gt;.json`。</code></pre>
+<div class="step"><input type="checkbox"> <b>3.2 紧接着再插入「回答报告追问」节</b>（用 Edit，仍以 <code>## Invocation modes</code> 行作锚点插在其前面，排在 3.1 那节之后；实现 spec §6.1）</div>
+<pre><code>## 回答报告追问 (by id) — 从网页跳回来继续问
+
+Super Monitor 网页上每条报告可复制其 id。当用户把 id（或含 id 的追问）贴进会话时，
+**不要重新拉日志 / 重跑分析**——直接读已保存的 RunRecord 回答：
+
+1. 从用户输入识别报告 id（格式 `YYYY-MM-DDTHHmm`，如 `2026-06-13T1203`）。
+2. 读取 `~/Library/Application Support/InkPalMonitor/runs/&lt;id&gt;.json`（文件不存在则告知用户该 id 没有对应报告）。
+3. 用本 skill 上面的领域知识（分类规则、volume test、延迟判读等）解读该 RunRecord，回答用户的问题。
+4. 仅当结构化数据不足以回答（用户要原始 payload / 更深细节）时，再按需用 gcloud/bq 拉**那份报告 window 时间段**的原始日志深挖。</code></pre>
+<div class="step"><input type="checkbox"> <b>3.3 在 <code>## Hard rules</code> 列表末尾加一条</b>（用 Edit，锚点为现有 Hard rules 最后一个 bullet）</div>
+<pre><code>- **必须写结构化输出。** 每次运行（含 headless）分析完成后，必须按 schema 写出 `runs/&lt;id&gt;.json`，这是 Super Monitor 网页的唯一数据源。漏写 = 网页缺这一次的数据点。短窗口 GA4 置 null，数据源失败的段置 null，但**文件本身永远要写**。</code></pre>
+<div class="step"><input type="checkbox"> <b>3.4 静态核对</b>：确认新节的字段名/枚举值与 <code>super-monitor/schema/run-record.schema.json</code> 完全一致（逐字段对照：trigger/status/trend/verdict 的枚举值、可空段、required 核心字段）。不一致则改 SKILL.md 对齐 schema（schema 是权威）。</div>
+<div class="step"><input type="checkbox"> <b>3.5 Commit</b>（<strong>writer/server 仓库</strong>，经用户确认）：<code>cd /Users/zbn/Documents/Develop/OpenAI/writer/server && git add .claude/skills/inkpal-error-analysis/SKILL.md && git commit -m "feat(skill): emit structured RunRecord JSON + answer follow-ups by id"</code></div>
+
+<h2 id="t4">Task 4：headless 真实验证</h2>
+<p><b>前提</b>：终端里 <code>claude --version</code>、<code>gcloud auth print-access-token</code> 可用。本任务真实调用生产日志（用 1h 窗口控制开销），会同时写一条 Obsidian 临时条目（正常，手动 run 不聚合）。</p>
+<div class="step"><input type="checkbox"> <b>4.1 记录运行前的文件清单</b>：<code>ls "$HOME/Library/Application Support/InkPalMonitor/runs/" 2>/dev/null</code></div>
+<div class="step"><input type="checkbox"> <b>4.2 headless 跑 skill（1h 窗口）</b>——即菜单栏工具未来会发的命令（spec §5.2），先在终端验证它能跑通</div>
+<pre><code>cd /Users/zbn/Documents/Develop/OpenAI/writer/server
+claude -p "运行 inkpal-error-analysis skill：分析最近 1 小时，trigger 标记为 manual，并把结构化结果按 schema 写入 ~/Library/Application Support/InkPalMonitor/runs/&lt;id&gt;.json" \
+  --output-format json \
+  --permission-mode acceptEdits \
+  --allowedTools "Bash" "Read" "Write" "Edit"</code></pre>
+<p>Expected：命令退出码 0；输出 JSON 末尾能看到 skill 完成。<strong>实测教训</strong>：必须用 <code>--allowedTools "Bash"</code>（放行全部 Bash），不能用 <code>Bash(gcloud:*)</code> 等细粒度——skill 跑的是 <code>NO_PROXY=… gcloud …</code>（env 前缀），细粒度 pattern 匹配不上会卡在 "requires approval"。在沙箱化环境里跑 claude -p 还需额外放开网络（生产工具直接 spawn 无此问题）。</p>
+<div class="step"><input type="checkbox"> <b>4.3 确认写出了新 RunRecord</b>：<code>ls -t "$HOME/Library/Application Support/InkPalMonitor/runs/" | head -1</code> → 应是本次新文件</div>
+<div class="step"><input type="checkbox"> <b>4.4 校验通过</b></div>
+<pre><code>cd /Users/zbn/Documents/Develop/Experiment/super-monitor
+NEW=$(ls -t "$HOME/Library/Application Support/InkPalMonitor/runs/"*.json | head -1)
+python3 tools/validate_run.py "$NEW"</code></pre>
+<p>Expected：<code>VALID: …</code>。若 INVALID → 按报错对照 §4 schema，多半是 SKILL.md 模板某字段名/枚举写偏；回 T3 修 SKILL.md 后重跑（schema 是权威，不要为迁就 skill 输出去改 schema，除非 spec §4 本身需要调整）。</p>
+<div class="step"><input type="checkbox"> <b>4.5 确认现有行为未回归</b>：检查本周 Obsidian 文件 <code>log_error_&lt;本周一&gt;.md</code> 顶部出现了本次 1h 临时条目；claude 的 inline 输出包含分类/延迟等常规报告 + 末行 <code>✅ RunRecord 已写入</code>。</div>
+<div class="step"><input type="checkbox"> <b>4.6 留作开发样本</b>：把这条真实 JSON 复制进 super-monitor 供网页/工具开发用</div>
+<pre><code>mkdir -p /Users/zbn/Documents/Develop/Experiment/super-monitor/docs/sample-runs
+cp "$NEW" /Users/zbn/Documents/Develop/Experiment/super-monitor/docs/sample-runs/</code></pre>
+<div class="step"><input type="checkbox"> <b>4.8 实测「按 id 追问」</b>（验证 §6.1 / T3.2）：在 server repo 里开一个 Claude Code 会话，输入 <code>InkPal 监控报告 &lt;上面那个 id&gt;，p95 延迟为什么这么高？</code> → 期望 Claude 读取该 runs/&lt;id&gt;.json、用领域知识作答，<strong>不</strong>重新拉日志。</div>
+<div class="step"><input type="checkbox"> <b>4.9 Commit</b>（super-monitor 仓库，经用户确认）：<code>git add docs/sample-runs && git commit -m "test: real headless RunRecord sample for downstream dev"</code></div>
+
+<h2 id="review">自检记录（spec 覆盖 / 占位扫描 / 一致性）</h2>
+<table>
+  <tr><th>Spec 节</th><th>覆盖任务</th><th>说明</th></tr>
+  <tr><td>§4 数据目录（统一、稳定路径）</td><td>T1（schema 注明路径）、T3（SKILL.md 写该路径）、T4（验证写入）</td><td>路径常量在 SKILL.md 与工具两处引用；本计划落实 skill 侧</td></tr>
+  <tr><td>§4 RunRecord schema（契约）</td><td>T1（机器可读）、T2（校验器）、T3（SKILL.md 转述）</td><td>schema 文件是唯一权威，SKILL.md 转述、校验器执行</td></tr>
+  <tr><td>§6 Skill 扩展（加结构化输出 step）</td><td>T3</td><td>—</td></tr>
+  <tr><td>§6 交互式与 headless 都产出</td><td>T3（措辞强调）、T4（headless 实测）</td><td>交互式产出靠同一节指令，下次手动跑 skill 时自然触发</td></tr>
+  <tr><td>§6 Obsidian 周报保留</td><td>T3（不动现有逻辑）、T4.5（回归检查）</td><td>—</td></tr>
+  <tr><td>§6.1 按 id 回答报告追问</td><td>T3.2（SKILL.md 新节）、T4.8（实测）</td><td>网页复制按钮在网页 plan；skill 侧的"读 runs/&lt;id&gt;.json 答"在此落实</td></tr>
+  <tr><td>§6 headless 确定性写出</td><td>T3（Hard rule）、T4（实测）</td><td>—</td></tr>
+  <tr><td>§5.2 claude -p 调用契约（权限白名单/cwd）</td><td>T4.2（真实验证该命令可跑通）</td><td>工具实现（后续 plan）直接复用 T4 验证过的命令形态</td></tr>
+</table>
+<p><b>一致性核对</b>：schema 文件（T1）、校验器测试里的 VALID 记录（T2）、SKILL.md 模板（T3）三处的字段名与枚举值一致——trigger=[scheduled,manual,catchup]、status=[ok,attention,partial]、trend=[up,down,flat,new,gone,new_baseline]、verdict=[needs_attention,stable_acceptable,resolved]、核心 required 10 字段、可空段 latency/fixers/ga4/slowestLane。<b>占位扫描</b>：无 TBD/TODO，每个代码步骤含完整内容。<b>YAGNI</b>：校验器只实现用到的 schema 子集；不引入 jsonschema pip 依赖。</p>
+<p><b>构建顺序衔接</b>：本计划产出 (a) 固化的 schema + 校验器、(b) 一条真实 RunRecord 样本。网页 plan 用样本开发、用校验器把关；工具 plan 复用 T4 验证过的 <code>claude -p</code> 命令。</p>
+
+</main>
+</div>
+</body>
+</html>

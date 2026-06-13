@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Super Monitor — 设计文档 (2026-06-13)</title>
+<style>
+  :root { --accent:#0a66c2; --bg:#fafafa; --card:#fff; --border:#e2e2e2; --text:#1d1d1f; --muted:#6e6e73; --code-bg:#f4f4f6; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif; color:var(--text); background:var(--bg); line-height:1.7; }
+  .layout { display:flex; min-height:100vh; }
+  nav.toc { width:280px; flex-shrink:0; position:sticky; top:0; height:100vh; overflow-y:auto; background:var(--card); border-right:1px solid var(--border); padding:24px 16px; }
+  nav.toc h2 { font-size:14px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); margin:0 0 12px 8px; }
+  nav.toc a { display:block; padding:5px 8px; color:var(--text); text-decoration:none; border-radius:6px; font-size:13.5px; }
+  nav.toc a:hover { background:#eef4fb; color:var(--accent); }
+  nav.toc a.lv2 { padding-left:24px; color:var(--muted); font-size:13px; }
+  main { flex:1; max-width:880px; padding:40px 48px 80px; }
+  h1 { font-size:28px; margin:0 0 4px; }
+  .subtitle { color:var(--muted); margin-bottom:32px; font-size:14px; }
+  h2 { font-size:21px; margin:44px 0 12px; padding-bottom:8px; border-bottom:2px solid var(--accent); }
+  h3 { font-size:16.5px; margin:28px 0 8px; }
+  p,li { font-size:14.5px; }
+  table { border-collapse:collapse; width:100%; margin:14px 0; background:var(--card); font-size:13.5px; }
+  th,td { border:1px solid var(--border); padding:8px 12px; text-align:left; vertical-align:top; }
+  th { background:#f0f3f7; font-weight:600; }
+  pre { background:var(--code-bg); border:1px solid var(--border); border-radius:8px; padding:14px 16px; overflow-x:auto; font-size:13px; line-height:1.55; }
+  code { font-family:"SF Mono",Menlo,monospace; font-size:0.92em; background:var(--code-bg); padding:1px 5px; border-radius:4px; }
+  pre code { background:none; padding:0; }
+  .callout { border-left:4px solid var(--accent); background:#eef4fb; padding:10px 16px; border-radius:0 8px 8px 0; margin:14px 0; font-size:14px; }
+  .callout.warn { border-color:#d97706; background:#fdf3e3; }
+  .callout.flip { border-color:#16a34a; background:#edf7ee; }
+  .pill { display:inline-block; font-size:11.5px; padding:1px 9px; border-radius:999px; background:#e8eefb; color:var(--accent); font-weight:600; margin-right:6px; }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav class="toc">
+  <h2>目录</h2>
+  <a href="#goal">1. 背景与目标</a>
+  <a href="#why">2. 为什么推翻旧设计</a>
+  <a href="#arch">3. 三段式架构</a>
+  <a href="#contract">4. 核心契约：RunRecord + 数据目录</a>
+  <a href="#tool">5. 组件①菜单栏工具</a>
+  <a href="#scheduler" class="lv2">5.1 调度</a>
+  <a href="#invoke" class="lv2">5.2 claude -p 调用</a>
+  <a href="#server" class="lv2">5.3 内嵌 HTTP server</a>
+  <a href="#status" class="lv2">5.4 状态显示</a>
+  <a href="#skill">6. 组件②Skill 扩展</a>
+  <a href="#web">7. 组件③网页</a>
+  <a href="#decisions">8. 关键决策与可翻转项</a>
+  <a href="#order">9. 构建顺序</a>
+  <a href="#nongoals">10. 不做的事</a>
+</nav>
+<main>
+
+<h1>Super Monitor — 设计文档</h1>
+<div class="subtitle">2026-06-13 · 用 <code>claude -p</code> 跑现有 skill 做分析、统一存结构化数据、网页看历史趋势 · 项目位置 <code>~/Documents/Develop/Experiment/super-monitor</code></div>
+
+<h2 id="goal">1. 背景与目标</h2>
+<p>把 InkPal 生产日志的定时分析从"终端里挂着的 Claude Code 会话"变成一个常驻的、<strong>极简</strong>的菜单栏工具。核心洞察：分析逻辑（拉日志、分类错误、volume test、趋势判读）已经完整、可靠地存在于 <code>inkpal-error-analysis</code> skill 里——不该用 Swift 重写一遍。工具只负责<strong>定时把这个 skill 跑起来</strong>，skill 把结果存成结构化数据，网页负责把历史数据画成图。</p>
+<p>三件事，三个组件，各司其职：</p>
+<ol>
+  <li><strong>定时任务</strong>（菜单栏工具）——每天定时 + 补跑 + 手动触发，用 <code>claude -p</code> headless 跑 skill；显示成败状态；内嵌一个小 HTTP server 托管网页。</li>
+  <li><strong>Skill</strong>（扩展现有 <code>inkpal-error-analysis</code>）——在现有分析流程末尾加一步「写结构化 JSON 到统一数据目录」；Obsidian 周报保留。</li>
+  <li><strong>网页</strong>（静态 HTML + Chart.js）——读统一数据目录里<strong>全部历史 run</strong>，画错误/延迟/客户端事件的趋势图。</li>
+</ol>
+
+<h2 id="why">2. 为什么推翻旧设计</h2>
+<p>旧方案（<code>~/Documents/Develop/Experiment/monitor</code> 的 Plan 1）把全部确定性逻辑用 Swift 重新实现：日志配对、JSON 验证、tail pattern 分类、GA4 分桶、Obsidian 渲染、Swift Charts dashboard……约 12 个核心源文件 + 大量测试。问题：</p>
+<ul>
+  <li><strong>重复造轮子</strong>：分类规则、volume test、趋势判读已经在 skill 里反复打磨过，Swift 端要再实现一遍并保持同步。</li>
+  <li><strong>规则一变就要改 Swift 代码</strong>：而 skill 改 prompt 即可。</li>
+  <li><strong>Swift 端体量大、维护重</strong>：对一个单人用的监控工具是过度工程。</li>
+</ul>
+<p>新方案把"难且易变"的部分（分析判断）全部留在 skill，Swift 工具退化成「调度器 + 进程启动器 + 静态文件 server」，三者加起来比旧方案一个组件还小。<strong>旧 <code>monitor/</code> 的 spec 与 Plan 1 作废</strong>（保留在原地作历史参考，不删）。</p>
+
+<h2 id="arch">3. 三段式架构</h2>
+<pre><code>┌─ ① 菜单栏工具 (super-monitor, SwiftUI MenuBarExtra) ──────┐
+│  调度：每日 12:03 + 睡眠补跑 + 手动 1h/8h/24h            │
+│    └─▶ claude -p "&lt;触发 skill 的 prompt&gt;"                │
+│          --allowedTools "Bash(...) Write Read Edit"      │
+│          --permission-mode acceptEdits  (cwd = server repo)│
+│  状态：解析 claude 退出码 + 末行 → 绿/红点 + 摘要        │
+│  server：静态网页 + 动态 /api/runs.json (读数据目录)     │
+└──────────────────────────────────────────────────────────┘
+     │ 启动                                  ↑ HTTP 读
+     ▼                                       │
+┌─ ② Skill (inkpal-error-analysis) ─┐   ┌─ 统一数据目录 ───────────┐
+│  现有：fetch → classify → analyze │   │ ~/Library/Application     │
+│  现有：写 Obsidian 周报            │──▶│  Support/InkPalMonitor/   │
+│  新增：写 runs/&lt;id&gt;.json (本设计   │   │  runs/2026-06-13T1203.json │
+│        §4 定义的 schema)           │   │  …(累积 = 历史)            │
+└────────────────────────────────────┘   └──────────────────────────┘
+                                                     ↑ /api/runs.json
+                                          ┌─ ③ 网页 (super-monitor/web) ─┐
+                                          │ fetch 全部 run → Chart.js     │
+                                          │ 历史趋势：错误/延迟/GA4/fixer │
+                                          └────────────────────────────────┘</code></pre>
+<p>三个组件之间只有<strong>两个接口</strong>：(a) 工具→skill 是一条 <code>claude -p</code> 命令行；(b) skill→网页 是 §4 的 JSON schema + 数据目录路径。把这两个接口定死，三部分就能独立开发、独立测试。</p>
+
+<h2 id="contract">4. 核心契约：RunRecord + 数据目录</h2>
+<p>这是整个系统的枢纽。skill 每次分析写<strong>一个</strong> JSON 文件，网页读全部文件。</p>
+<h3>数据目录（统一、稳定、与代码仓库解耦）</h3>
+<pre><code>~/Library/Application Support/InkPalMonitor/
+  runs/                              # 日常错误分析（RunRecord）
+    2026-06-13T1203.json             # 一次 run 一个文件，文件名 = 本地时间戳
+    2026-06-12T1203.json
+    …
+  watch-sessions/                    # 部署观察（WatchSession）
+    2026-06-13T1148-inkpal-00427.json
+    …</code></pre>
+<div class="callout">路径是<strong>文档约定的常量</strong>：写进 SKILL.md（skill 默认写这里）、也写进工具（server root 指这里）。两边引用同一个常量，不靠运行时配置传递。工具调用 skill 时也会在 prompt 里显式重申该路径，双保险。</div>
+
+<h3>RunRecord schema（skill 写，网页读）</h3>
+<pre><code>{
+  "id": "2026-06-13T1203",            // = 文件名（不含 .json），本地时间
+  "schemaVersion": 1,                  // 网页据此容错旧数据
+  "startedAt": "2026-06-13T02:03:00Z",
+  "window": { "startUTC": "...", "endUTC": "...", "hours": 24 },
+  "trigger": "scheduled|manual|catchup",
+  "revision": "inkpal-oct20-00187-abc",
+  "status": "ok|attention|partial",    // skill 自己的总判定
+  "fetchNotes": "可选：哪些数据源缺失（如 GA4 跳过/失败）",
+
+  "errorCategories": [                 // 错误分类（含趋势，skill 已对比上期）
+    { "name": "变体 D（转义终结符）", "count": 4, "ratePerHour": 0.17,
+      "trend": "up|down|flat|new|gone|new_baseline",
+      "userImpact": "尾部乱码或回退原始 JSON",
+      "verdict": "needs_attention|stable_acceptable|resolved" }
+  ],
+  "attentionItems": [ "07:42 出现 3 起 degenerate loop（kimi/DigitalOcean），上期 0" ],
+
+  "latency": {                         // 性能维度
+    "p50s": 6.1, "p95s": 42.0, "p99s": 88.0,
+    "slowStreamCount": 3,
+    "slowestLane": { "model": "glm-4.6", "provider": "novita", "tps": 1.2, "durationS": 152 },
+    "reading": "p95 高但 Slow Stream 少 = 长内容非性能问题"
+  },
+
+  "fixers": { "unescapedFired": 12, "curlyFired": 2, "passthrough": 30 },
+
+  "ga4": {                             // 客户端（≥24h 窗口才有；否则 null）
+    "exceptions": { "exception_story_parse": { "incomplete": 7, "empty": 2 } },
+    "firstCharBuckets": { "2s": 350, "2_5s": 400, "5_10s": 180, "10_20s": 70 },
+    "tokenByTier": { "Mini": 0, "Pro": 500, "Ultra": 0 },
+    "creditConsume": 120, "creditUsed": 80
+  },
+
+  "comparisonNote": "与上期对比一句话"
+}</code></pre>
+<div class="callout warn"><strong>schema 是契约，三个组件都依赖它。</strong>本文档是 schema 的唯一权威定义。改 schema 必须同步：SKILL.md 的输出说明 + 网页的解析 + <code>schemaVersion</code> 自增。网页对缺失字段必须容错（老 run 可能没有新字段）。</div>
+
+<h3>WatchSession schema（部署观察；skill 写，网页读）</h3>
+<p>第二种数据类型，存 <code>watch-sessions/</code>。一次部署观察一个文件，随检查点推进<strong>原地更新</strong>（追加 checkpoint）。</p>
+<pre><code>{
+  "id": "2026-06-13T1148-inkpal-00427",   // 开始时间戳 + revision 短名
+  "schemaVersion": 1,
+  "revision": "inkpal-oct20-00427-x7q",
+  "deployedAt": "2026-06-13T01:48:00Z",
+  "startedAt": "2026-06-13T01:49:00Z",
+  "status": "watching|ended|attention",    // 滚动总判定
+  "deployContext": {                        // 起始检查点由 Claude 自取（读 git diff + 发布日志）
+    "gitHash": "1dcf1fd",
+    "commitTitle": "StreamParser 转义终结符兜底",
+    "summary": "本次只动了 StreamParser 转义处理，未碰 story schema"
+  },
+  "watchFocus": [                           // Claude 据 diff 设定的关注项
+    { "text": "diff 改了转义处理 → 盯 变体 D / curly quote 是否回升", "status": "flagged|ok" }
+  ],
+  "schedule": ["+5m","+10m","+30m","+1h","+4h"],  // 检查点间隔（可自定义）
+  "checkpoints": [                          // 每个检查点 = 一次 claude -p deploy-watch 运行
+    { "offset": "+5m", "at": "2026-06-13T01:54:00Z",
+      "window": { "startUTC": "2026-06-13T01:48:00Z", "endUTC": "2026-06-13T01:54:00Z" },
+      "categories": [ { "name": "变体 D（转义终结符）", "count": 1 } ],
+      "focusHit": false, "newSignature": false,
+      "verdict": "ok|needs_attention",
+      "note": "无新错误 / 命中关注项 #1 …"          // Claude 的一句判读
+    }
+  ],
+  "finalVerdict": {                         // 最后一个检查点写
+    "overallStatus": "ok|attention",
+    "text": "观察 4h · 5 检查点。变体 D +0.2/h（轻微）；其余持平。结论：部署稳定。"
+  }
+}</code></pre>
+<div class="callout">检查点间隔默认 <code>+5m / +10m / +30m / +1h / +4h</code>（部署后前密后疏），设置里可自定义。每个检查点是一次独立 <code>claude -p</code>（deploy-watch 模式，§6.2），分析 <strong>从部署时刻到当前</strong>该 revision 的日志，对照基线与 watchFocus，把结果追加进同一个 WatchSession 文件。Swift 只按这些间隔调度，不做分析。</div>
+
+<h2 id="tool">5. 组件①：菜单栏工具</h2>
+<p>SwiftUI <code>MenuBarExtra</code>，<code>LSUIElement</code>（无 Dock 图标），登录项常驻，非沙盒（要 spawn 子进程 + 开本地端口）。预计核心源文件 3–4 个：App 入口、AppState（调度+状态）、ClaudeJob（跑 claude -p）、StaticServer（HTTP）。</p>
+
+<h3 id="scheduler">5.1 调度</h3>
+<ul>
+  <li>每天默认 12:03 跑 24h 窗口；设置里可改时间。</li>
+  <li><strong>补跑</strong>：启动时 + 系统唤醒（<code>NSWorkspace.didWakeNotification</code>）检查——距上次自动运行<em>尝试</em> &gt; 24h30m（或从未跑过）→ 立即补跑。Mac 睡过触发点不丢。</li>
+  <li>手动触发：1h / 8h / 24h 窗口，标记 <code>trigger=manual</code>。</li>
+  <li><strong>部署观察检查点调度</strong>（第二种 job）：用户「开始部署观察」并选定 revision（<code>gcloud run revisions list</code> 取最近 5 个）后，按自定义间隔列（默认 <code>+5m/+10m/+30m/+1h/+4h</code>）在每个 offset 触发一次 deploy-watch 的 <code>claude -p</code>（§6.2），全部写入同一个 WatchSession 文件。到最后一个 offset 自动结束；可手动提前结束。</li>
+  <li>互斥：同一时刻只允许一个 <code>claude -p</code> 在跑（日常 run 与部署检查点共用一把锁，排队执行）。</li>
+</ul>
+
+<h3 id="invoke">5.2 claude -p 调用（工具→skill 接口）</h3>
+<pre><code>cd &lt;server repo&gt; &amp;&amp; claude -p \
+  "运行 inkpal-error-analysis：分析最近 24h，并把结构化结果写入
+   ~/Library/Application Support/InkPalMonitor/runs/&lt;id&gt;.json（schema 见 skill）" \
+  --output-format json \
+  --permission-mode acceptEdits \
+  --allowedTools "Bash" "Read" "Write" "Edit"</code></pre>
+<div class="callout warn"><strong>实测教训（headless 验证时踩到）</strong>：不能用 <code>Bash(gcloud:*)</code> 之类细粒度白名单——skill 实际跑的是 <code>NO_PROXY="…" CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE=… gcloud …</code>（带 env 前缀），命令不以 <code>gcloud</code> 开头，pattern 匹配不上 → headless 卡在"requires approval"、拉不到数据。用 <code>--allowedTools "Bash"</code> 放行全部 Bash（skill 可信、只读分析）。工具进程本身（菜单栏 app 直接 spawn claude）无外层沙箱，gcloud 能正常联网；在别的沙箱里跑 claude -p 才需要额外放开网络。</div>
+<ul>
+  <li><strong>cwd = server repo</strong>（<code>/Users/zbn/Documents/Develop/OpenAI/writer/server</code>，设置里可配）——project skill 才能被加载、SKILL.md 里的 gcloud 环境约定才适用。</li>
+  <li><strong>权限</strong>：<code>--allowedTools "Bash" "Read" "Write" "Edit"</code> + <code>--permission-mode acceptEdits</code>——headless 不卡权限框，又不开 <code>--dangerously-skip-permissions</code> 全放（不放行 WebFetch/Task 等其余工具）。细粒度 Bash pattern 不可行，原因见下方教训框。</li>
+  <li><strong>复用现有登录态</strong>：claude / gcloud / bq 的登录都用用户已有的，工具不存任何凭证。</li>
+  <li><strong>超时</strong>：单次 run 设上限（如 10 分钟），超时杀进程并标失败。</li>
+</ul>
+
+<h3 id="server">5.3 内嵌 HTTP server</h3>
+<ul>
+  <li>极简静态文件 server（Network.framework，<strong>无第三方依赖</strong>），绑定 <code>127.0.0.1</code> 随机高位端口，只本机可访问。</li>
+  <li>两类路由：① 静态——伺服 <code>web/</code> 目录（网页资源，打包进 app Resources）；② 动态——<code>/api/runs.json</code> 实时读数据目录 <code>runs/*.json</code>，聚合成一个 JSON 数组返回。</li>
+  <li>动态聚合放在工具端（确定性 Swift），skill 只管写单个文件、不维护索引——少一件 Claude 可能写错的事。</li>
+  <li>菜单"打开 Dashboard" → <code>open http://127.0.0.1:&lt;port&gt;/</code>。解决了浏览器 file:// 无法 fetch 本地 JSON 的根本问题。</li>
+</ul>
+
+<h3 id="status">5.4 状态显示</h3>
+<table>
+  <tr><th>图标</th><th>条件</th></tr>
+  <tr><td><span class="pill">正常</span></td><td>最近一次 run 退出码 0 且 RunRecord.status=ok</td></tr>
+  <tr><td><span class="pill">运行中</span></td><td>claude -p 进行中</td></tr>
+  <tr><td><span class="pill">需关注/出错</span></td><td>run 失败（非零退出/超时/没写出 JSON），或 RunRecord.status=attention</td></tr>
+</table>
+<p>菜单内容：最近一次运行摘要（时间/窗口/状态/需关注数，从最新 RunRecord 读）、立即分析（1h/8h/24h）、<strong>开始部署观察</strong>（选 revision；观察进行中显示进度 + 提前结束）、打开 Dashboard、设置、退出。启动时探测 <code>claude --version</code> 与 <code>gcloud auth print-access-token</code>，失败给红点 + 具体修复提示。</p>
+
+<h2 id="skill">6. 组件②：Skill 扩展</h2>
+<p>给现有 <code>inkpal-error-analysis</code> 加三段，现有 fetch/classify/analyze/写 Obsidian 全部不动：§6 结构化输出、§6.1 按 id 答追问、§6.2 deploy-watch 模式。分类/判读知识三处共用，DRY。</p>
+<p><strong>6.0 结构化输出</strong>——在分析末尾加一节：</p>
+<ul>
+  <li>把本次分析结果按 §4 的 RunRecord schema 序列化，写到 <code>~/Library/Application Support/InkPalMonitor/runs/&lt;id&gt;.json</code>。</li>
+  <li><code>id</code> = 运行的本地时间戳（与 Obsidian 条目对应）。目录不存在则创建。</li>
+  <li><strong>交互式和定时跑都产出</strong>——手动在 Claude Code 里跑这个 skill 也会写 JSON，网页能看到。</li>
+  <li>schema 的字段定义、枚举值直接写进 SKILL.md 的输出节（本文档 §4 是权威，SKILL.md 转述）。</li>
+  <li><strong>Obsidian 周报保留</strong>：给手机端可见性 + 现有历史连续性，且 skill 本来就在写，零额外成本。JSON 是给网页的机器可读版本，两者并行。</li>
+</ul>
+<div class="callout">headless 运行的一致性要求：定时 run 必须每次都<strong>确定性地</strong>写出 JSON。SKILL.md 要明确「无论交互/headless，分析完成后必须写 runs/&lt;id&gt;.json」，并把 schema 作为硬性输出格式，避免 Claude 在 headless 下"忘记"或自由发挥格式。</div>
+
+<h3>6.1 回答报告追问（by id）</h3>
+<p>替代旧 spec 里"app 内聊天面板 + session resume"那套重型方案。用户在网页上看到某份报告想追问时——<strong>复制它的 id，贴回任意 Claude Code 会话（在 server repo 里），直接问</strong>。skill 增加一段说明：当用户给出报告 id（或含 id 的追问），<strong>不重新拉日志/重跑分析</strong>，而是：</p>
+<ol>
+  <li>从输入识别 id（<code>YYYY-MM-DDTHHmm</code>）；</li>
+  <li>读 <code>~/Library/Application Support/InkPalMonitor/runs/&lt;id&gt;.json</code>；</li>
+  <li>用本 skill 已有的领域知识（分类规则 / volume test / 延迟判读）解读该 RunRecord 回答；</li>
+  <li>若结构化数据不足以回答（要原始 payload / 更深细节），再按需用 gcloud/bq 拉<strong>那个时间窗口</strong>的原始日志深挖——用户此时身处完整 Claude Code 会话，全部工具可用，自然衔接深挖。</li>
+</ol>
+<p>RunRecord JSON 即持久上下文：任何时候、任何新会话，凭一个 id 就能把那次分析捞回来继续聊，不依赖某个还活着的 session。</p>
+
+<h3>6.2 deploy-watch 模式（部署观察）</h3>
+<p>同一 skill 的第二种运行模式，复用全部分类/判读知识，输出 §4 的 WatchSession。工具在每个检查点 offset 用 <code>claude -p</code> 触发该模式，传入 revision、deployedAt、检查点 offset、WatchSession 文件路径。skill 行为：</p>
+<ol>
+  <li><strong>起始检查点</strong>（首个 offset）：用只读权限 <code>Read</code> + <code>Bash(git log:*)</code> + <code>Bash(git show:*)</code> 读该 revision 对应的发布日志与 git diff，产出 <code>deployContext</code> 与 <code>watchFocus</code>（重点盯哪些类别）。</li>
+  <li><strong>每个检查点</strong>：拉 <strong>deployedAt → 当前</strong>该 revision 的日志（gcloud），按已有规则分类，对照基线 rate 与 watchFocus；命中关注项 / 新 signature / 超基线则 <code>focusHit</code>/<code>newSignature</code> 标记 + <code>verdict=needs_attention</code>。把这个 checkpoint 追加进 WatchSession 文件（原地更新）。</li>
+  <li><strong>末检查点</strong>：写 <code>finalVerdict</code>（本次部署是否健康，对照本次改动）。</li>
+  <li>追问同样按 id 支持（§6.1 对 <code>watch-sessions/&lt;id&gt;.json</code> 同样适用）。</li>
+</ol>
+<div class="callout">为什么不在 Swift 里轮询：检查点稀疏（一次部署 5–6 个），每个都让 Claude 全量判断，token 成本可控，且分析逻辑保持单一事实源。Swift 只负责"到点了触发 claude -p"。</div>
+
+<h2 id="web">7. 组件③：网页</h2>
+<p>纯静态：<code>web/index.html</code> + <code>web/app.js</code> + <code>web/charts.js</code>（SVG 图表，移植自设计稿，无需 Chart.js）+ <code>web/style.css</code>。无构建步骤、无框架。由工具的 server 伺服。<strong>两个 view（顶部切换）：趋势监控 + 部署观察</strong>，分别读 <code>/api/runs.json</code> 与 <code>/api/watch-sessions.json</code>。</p>
+<p><strong>趋势监控 view</strong>：</p>
+<ul>
+  <li>启动 <code>fetch('/api/runs.json')</code> 拿全部历史 run，按时间排序。</li>
+  <li><strong>历史趋势图表</strong>（全部用 /h rate，跨窗口长度可比）：
+    <ul>
+      <li>错误分类——按天堆叠柱状（变体 D / 截断 / curly / content filter / 空响应 / 良性短回复 / story 错键…），固定配色。</li>
+      <li>延迟——p50/p95/p99 折线 + Slow Stream 计数柱，标注最慢 lane。</li>
+      <li>客户端事件——exception_* 各 family 趋势线；最新 run 的 firstChar 分桶横向条形。</li>
+      <li>fixer 健康——unescaped/curly/passthrough 计数趋势。</li>
+    </ul>
+  </li>
+  <li><strong>需关注面板</strong>（顶部）——最新 run 的 attentionItems；为空显示绿色"全部正常"。</li>
+  <li><strong>运行历史列表</strong>——点单条 run 看该次完整 RunRecord（分类表 + 判读文字）。</li>
+  <li><strong>复制 id 追问</strong>（§6.1 配套）——每条报告（列表行 + 详情）带一个「复制」按钮，复制一段<strong>可直接粘贴的追问 prompt</strong>（含 id，如 <code>InkPal 监控报告 2026-06-13T1203，我想问：</code>），贴回 Claude Code 会话即可继续问那份报告；另提供「仅复制 id」给习惯自己组织措辞的场景。复制成功给即时反馈（按钮变"已复制"）。</li>
+  <li>缺数据的 run（partial / GA4 跳过）在图表上用灰色/斜纹缺口标记，<strong>不与"零"混淆</strong>。</li>
+</ul>
+<p><strong>部署观察 view</strong>（读 WatchSession）：</p>
+<ul>
+  <li>观察会话列表（按 revision + 时间）；选一个看详情。</li>
+  <li>详情：revision 卡片 + deployContext（改动摘要）；watchFocus 关注项（命中标红）；<strong>检查点时间线</strong>（+5m/+10m/… 每个的分类发现 + 判读，命中/新 signature 高亮）；finalVerdict 总判定（健康=绿 / 需关注=红）。</li>
+  <li>进行中的会话标"watching"，已结束标"ended"。</li>
+  <li>同样支持「复制 id 追问」（§6.1，watch-sessions 的 id）。</li>
+</ul>
+<p><strong>设计来源</strong>：设计师已交付稿（设计系统 + S3 Dashboard + S4 报告 + S6 部署观察，明暗双模式）。网页忠实复刻其设计系统（语义色 / 7 类别固定色 / 缺数据斜纹 / 字号阶梯）与图表；<strong>去掉</strong>原生 macOS 窗框、S4 应用内追问聊天（换成复制 id 按钮）。S1 图标 / S2 下拉菜单归菜单栏工具用。</p>
+
+<h2 id="decisions">8. 关键决策与可翻转项</h2>
+<p>以下是我替你定的默认（均为简化/低成本方向）。<span class="pill" style="background:#edf7ee;color:#16a34a">可翻转</span>标记的是你可能想改的：</p>
+<table>
+  <tr><th>决策</th><th>选择</th><th>理由</th></tr>
+  <tr><td>存储+网页衔接</td><td>本地目录 + 工具内嵌 server</td><td>解决 file:// CORS；工具职责仍小；你已确认要历史趋势</td></tr>
+  <tr><td>工具职责</td><td>调度+状态+手动+server</td><td>"跑没跑成"可见是监控工具的意义，成本低</td></tr>
+  <tr><td>Skill 归属</td><td>扩展现有</td><td>DRY，单一事实源；改动最小</td></tr>
+  <tr><td>数据目录位置 <span class="pill" style="background:#edf7ee;color:#16a34a">可翻转</span></td><td>~/Library/Application Support/InkPalMonitor/</td><td>OS 标准、与仓库解耦。若你想直接肉眼看 JSON，可改到 super-monitor/data/ 或 ~/InkPalMonitor/</td></tr>
+  <tr><td>Obsidian 周报 <span class="pill" style="background:#edf7ee;color:#16a34a">可翻转</span></td><td>保留 + 新增 JSON</td><td>手机/历史连续性，零成本。若想彻底集中到网页可去掉</td></tr>
+  <tr><td>网页技术 <span class="pill" style="background:#edf7ee;color:#16a34a">可翻转</span></td><td>静态 HTML + 纯 JS + 移植设计稿 SVG 图表（无框架、无构建、无 Chart.js）</td><td>离线可用、零依赖。若你想用现有 inkpal web 项目的栈可换</td></tr>
+  <tr><td>权限模式</td><td>--allowedTools 白名单 + acceptEdits</td><td>headless 不卡权限框，又不全开 skip-permissions</td></tr>
+  <tr><td>报告追问方式</td><td>网页复制 id → 贴回 Claude 问（skill 读 runs/&lt;id&gt;.json 答）</td><td>无需 app 内聊天/session resume；RunRecord 即持久上下文，新会话凭 id 即可捞回（§6.1）</td></tr>
+  <tr><td>复制内容 <span class="pill" style="background:#edf7ee;color:#16a34a">可翻转</span></td><td>可粘贴追问 prompt（含 id）+ 仅 id 两个按钮</td><td>prompt 形式触发 skill 更稳；你若只想要裸 id 一个按钮也行</td></tr>
+  <tr><td>部署观察</td><td>第二种 job：检查点调度 + deploy-watch skill 模式 + 网页第二 view</td><td>同一套机器，不在 Swift 里重写；之前误删，已恢复</td></tr>
+  <tr><td>检查点间隔 <span class="pill" style="background:#edf7ee;color:#16a34a">可翻转</span></td><td>默认 +5m/+10m/+30m/+1h/+4h，可自定义</td><td>前密后疏贴近真实盯部署；稀疏检查点让"每点一次 claude -p"成本可控</td></tr>
+  <tr><td>图表实现</td><td>移植设计稿 SVG（纯 JS，无 Chart.js）</td><td>设计师已给干净 SVG 图表逻辑，直接移植反而比引依赖更简单</td></tr>
+</table>
+
+<h2 id="order">9. 构建顺序</h2>
+<p>按接口依赖，三部分可分别出 plan、分别实施：</p>
+<ol>
+  <li><strong>Skill 扩展（先做）</strong>——产出数据是另两个组件的前提。改完后手动跑一次，得到真实 RunRecord JSON 作为后两步的样本。范围最小、风险最低。</li>
+  <li><strong>网页</strong>——用第 1 步产出的真实 JSON（或几个手工造的历史样本）开发，先用 <code>python3 -m http.server</code> 临时托管联调，不阻塞于工具。</li>
+  <li><strong>菜单栏工具</strong>——日常调度 + claude -p + 内嵌 server + 状态。把前两步串起来。</li>
+  <li><strong>部署观察（最后增量）</strong>——skill 加 deploy-watch 模式（§6.2）+ 工具加检查点调度与 revision 选择 + 网页加部署观察 view。建立在前三步之上，单独一个 plan。</li>
+</ol>
+<p>本设计批准后，<strong>先为「Skill 扩展」写实施 plan</strong>（最小、解锁后续），其余两部分各自再出 plan。</p>
+
+<h2 id="nongoals">10. 不做的事（YAGNI）</h2>
+<ul>
+  <li>不在 Swift 里重新实现任何分析/分类逻辑——全部留在 skill（含部署观察，§6.2）。</li>
+  <li>不做网页/app 内聊天面板、不做 session resume 那套（旧 spec §2.4）——报告/观察追问改用"复制 id 回 Claude 问"（§6.1），更轻且不依赖活会话。</li>
+  <li>不做 GCS/在线托管/多用户——纯本机单人。</li>
+  <li>不做 SQLite——JSON 文件累积即历史库。</li>
+  <li>不做推送通知——菜单栏红点足够。</li>
+</ul>
+
+</main>
+</div>
+</body>
+</html>

@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Super Monitor — Plan B：网页（已实现）+ 集成契约</title>
+<style>
+  body{margin:0;font-family:-apple-system,"PingFang SC",sans-serif;color:#1d1d1f;background:#fafafa;line-height:1.65}
+  .layout{display:flex} nav{width:250px;flex-shrink:0;position:sticky;top:0;height:100vh;overflow-y:auto;background:#fff;border-right:1px solid #e2e2e2;padding:20px 14px;font-size:13px}
+  nav a{display:block;padding:4px 8px;color:#1d1d1f;text-decoration:none;border-radius:6px} nav a:hover{background:#eef4fb;color:#0a66c2}
+  main{flex:1;max-width:900px;padding:36px 44px 80px}
+  h1{font-size:24px;margin-bottom:4px} h2{font-size:20px;margin:38px 0 10px;padding-bottom:6px;border-bottom:2px solid #0a66c2} h3{font-size:15.5px;margin:22px 0 6px}
+  p,li{font-size:14px} table{border-collapse:collapse;width:100%;background:#fff;font-size:13px;margin:12px 0}
+  th,td{border:1px solid #e2e2e2;padding:6px 10px;text-align:left;vertical-align:top} th{background:#f0f3f7}
+  pre{background:#f4f4f6;border:1px solid #e2e2e2;border-radius:8px;padding:12px 14px;overflow-x:auto;font-size:12.5px;line-height:1.5}
+  code{font-family:"SF Mono",Menlo,monospace;font-size:.92em;background:#f4f4f6;padding:1px 4px;border-radius:4px} pre code{background:none;padding:0}
+  .callout{border-left:4px solid #0a66c2;background:#eef4fb;padding:8px 14px;border-radius:0 8px 8px 0;margin:12px 0;font-size:13.5px}
+  .done{border-left:4px solid #16a34a;background:#edf7ee}
+  .step{margin:9px 0} .step input{margin-right:8px} .step b{font-size:14px}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <a href="#header">计划头</a>
+  <a href="#status">已实现状态</a>
+  <a href="#contract">/api 契约（工具须满足）</a>
+  <a href="#mapping">RunRecord→图表映射</a>
+  <a href="#t1">T1 真实数据联调</a>
+  <a href="#t2">T2 边界态验证</a>
+  <a href="#t3">T3 复制 id 契约验证</a>
+  <a href="#t4">T4 打包进工具</a>
+  <a href="#review">自检</a>
+</nav>
+<main>
+
+<h1 id="header">Super Monitor — Plan B：网页（组件③）</h1>
+<div class="callout">
+<b>For agentic workers：</b>REQUIRED SUB-SKILL：superpowers:subagent-driven-development / executing-plans。复选框跟踪。commit 步骤须用户当轮确认（super-monitor 仓库）。
+</div>
+<p><b>Goal：</b>静态网页读统一数据目录的 RunRecord / WatchSession，画历史趋势 + 部署观察两个 view；接菜单栏工具的本地 <code>/api</code>，无 server 时回退示例数据。</p>
+<p><b>Architecture：</b>纯静态、无框架、无构建。<code>charts.js</code>（设计令牌 + SVG 图表）+ <code>app.js</code>（数据加载/映射/渲染/交互）+ <code>style.css</code>（明暗双主题）+ <code>index.html</code>。由工具内嵌 server 伺服（§5.3）。</p>
+<p><b>Tech Stack：</b>HTML / 原生 JS / SVG（移植设计稿）。Spec：<code>docs/specs/2026-06-13-super-monitor-design.html</code> §4 / §7。</p>
+
+<h2 id="status">已实现状态（本次直接落地）</h2>
+<div class="callout done">网页主体<strong>已实现并经真实浏览器验证</strong>（趋势浅色 / 部署观察 / 暗色 + run 详情 modal + 复制按钮三张截图）。本 plan 余下任务聚焦：真实数据联调、边界态、复制 id 契约、打包进工具。</div>
+<table>
+  <tr><th>文件</th><th>职责</th><th>状态</th></tr>
+  <tr><td><code>web/charts.js</code></td><td>SEMANTIC/CATS 令牌、catFor 容错匹配、5 个 SVG 图表（堆叠错误/延迟/GA4/firstChar/fixer）、缺数据斜纹 pattern</td><td>✅ 已写</td></tr>
+  <tr><td><code>web/app.js</code></td><td>loadData（/api + 示例回退）、mapRun、ga4Series、趋势 view、部署 view、run 详情 modal、copy-id、明暗切换</td><td>✅ 已写</td></tr>
+  <tr><td><code>web/style.css</code></td><td>CSS 变量明暗双主题（镜像设计稿 uiTheme）、卡片/表格/面板/modal 样式</td><td>✅ 已写</td></tr>
+  <tr><td><code>web/index.html</code></td><td>页面壳，#topbar + #app，加载 charts.js → app.js</td><td>✅ 已写</td></tr>
+</table>
+<p>已验证：两个 view 切换、7/30/90 天范围、明暗切换、run 详情 modal、复制按钮反馈、partial 日斜纹/橙色 partial 徽章、控制台无错（仅预期的 <code>/api/*</code> 404 → 回退示例）。修过一个顶栏短路布尔渲染成 "false" 的 bug。</p>
+
+<h2 id="contract">/api 契约（菜单栏工具的 server 须满足）</h2>
+<p>网页对工具 server 的唯一依赖。工具 plan 实现 §5.3 的 server 时须提供：</p>
+<table>
+  <tr><th>路由</th><th>返回</th><th>说明</th></tr>
+  <tr><td><code>GET /api/runs.json</code></td><td>RunRecord JSON 数组</td><td>实时聚合 <code>runs/*.json</code>。空目录返回 <code>[]</code>（不是 404）。网页据此渲染；空数组 → 空态。</td></tr>
+  <tr><td><code>GET /api/watch-sessions.json</code></td><td>WatchSession JSON 数组</td><td>实时聚合 <code>watch-sessions/*.json</code>。空返回 <code>[]</code>。</td></tr>
+  <tr><td><code>GET /</code> 及静态资源</td><td>web/ 下文件</td><td>index.html / app.js / charts.js / style.css。</td></tr>
+</table>
+<div class="callout">网页对二者均做了容错：<code>fetch</code> 失败或非数组 → 回退内置示例数据并显示「示例数据」徽章。所以网页可脱离工具独立开发（<code>python3 -m http.server</code>），接上工具后自动切真实数据，无需改网页。</div>
+
+<h2 id="mapping">RunRecord → 图表映射（已实现，供核对）</h2>
+<ul>
+  <li><b>类别色</b>：<code>errorCategories[].name</code>（skill 的自由文本中文名）经 <code>catFor()</code> 正则容错匹配到 7 个固定 key/色 + <code>other</code> 兜底。改 skill 类别名不会断图，只是落到 other。</li>
+  <li><b>缺数据</b>：<code>status==="partial"</code> → 堆叠图斜纹缺口；<code>ga4===null</code>（短窗口/失败）→ GA4 折线断点、客户端指标显「—/GA4 跳过」、firstChar 卡片显「本次窗口无 GA4」。<strong>绝不渲染成零</strong>。</li>
+  <li><b>GA4 家族线</b>：<code>ga4.exceptions</code> 各 event 的 label 求和 → 取跨 run 总量 top 4 画线。</li>
+  <li><b>趋势/rate</b>：图表用各 run 的 count；run 详情表显 <code>ratePerHour</code>。范围切换 7/30/90 取最近 N 条。</li>
+</ul>
+
+<h2 id="t1">Task 1：真实数据联调（依赖 Plan A 产出）</h2>
+<div class="step"><input type="checkbox"> <b>1.1</b> Plan A 跑出 ≥1 条真实 <code>runs/&lt;id&gt;.json</code> 后，临时起 server 把它喂给网页验证解析。无工具 server 时用一行脚本伪造 <code>/api/runs.json</code>：</div>
+<pre><code>cd /Users/zbn/Documents/Develop/Experiment/super-monitor/web
+mkdir -p api &amp;&amp; python3 -c "import json,glob,os; \
+d=os.path.expanduser('~/Library/Application Support/InkPalMonitor/runs'); \
+json.dump([json.load(open(f)) for f in sorted(glob.glob(d+'/*.json'))], open('api/runs.json','w'))"
+python3 -m http.server 8769   # 打开 http://127.0.0.1:8769/</code></pre>
+<div class="step"><input type="checkbox"> <b>1.2</b> 确认页面顶栏<strong>无</strong>「示例数据」徽章（说明读到了真实 /api），趋势图、run 详情 modal、分类表都用真实值渲染，无控制台报错。</div>
+<div class="step"><input type="checkbox"> <b>1.3</b> 若真实 RunRecord 的类别名落到 <code>other</code>（图里出现灰色「其他」段）→ 对照 <code>charts.js</code> 的 <code>CATS[].match</code> 正则，调正则以匹配 skill 实际产出的中文名（不改 skill）。</div>
+<div class="step"><input type="checkbox"> <b>1.4 Commit</b>（super-monitor，经用户确认）：如有正则微调，<code>git commit -m "fix(web): align category matcher with real skill output"</code></div>
+
+<h2 id="t2">Task 2：边界态验证</h2>
+<div class="step"><input type="checkbox"> <b>2.1</b> 空态：把 <code>/api/runs.json</code> 设为 <code>[]</code> → 趋势 view 显示空态卡片（引导文案），不报错。</div>
+<div class="step"><input type="checkbox"> <b>2.2</b> partial 日：构造一条 <code>status:"partial"</code>、<code>ga4:null</code> 的 run → 堆叠图该日斜纹、GA4 断点、指标显「—」，绝不为零。</div>
+<div class="step"><input type="checkbox"> <b>2.3</b> 需关注态：构造一条 <code>attentionItems</code> 非空的 run（且为最新）→ 顶部红色需关注面板列出条目，run 详情 ② 节列出。</div>
+<div class="step"><input type="checkbox"> <b>2.4</b> 部署观察空态：<code>/api/watch-sessions.json</code> 为 <code>[]</code> → 显示「没有部署观察会话」引导。</div>
+<div class="step"><input type="checkbox"> <b>2.5</b> 进行中会话：<code>finalVerdict:null</code> 的 WatchSession → 显示「观察进行中…」而非总判定卡。</div>
+
+<h2 id="t3">Task 3：复制 id 契约验证（配合 spec §6.1 / Plan A T3.2）</h2>
+<div class="step"><input type="checkbox"> <b>3.1</b> run 详情点「复制追问 prompt」→ 剪贴板得 <code>InkPal 监控报告 &lt;id&gt;，我想问：</code>；「仅复制 id」得裸 id。按钮反馈「已复制 ✓」。</div>
+<div class="step"><input type="checkbox"> <b>3.2</b> 端到端：把复制的 prompt 贴进 server repo 的 Claude Code 会话，确认 skill 读 <code>runs/&lt;id&gt;.json</code> 作答（这验证的是 Plan A T3.2 的 skill 行为，网页只负责把 id 正确带出）。</div>
+
+<h2 id="t4">Task 4：打包进工具（工具 plan 落地，此处仅定契约）</h2>
+<div class="step"><input type="checkbox"> <b>4.1</b> <code>web/</code> 整个目录将作为工具 server 的静态根（打包进 app Resources）。工具 plan 实现 §5.3 的 server + <code>/api</code> 两路由即可，网页零改动。</div>
+<div class="step"><input type="checkbox"> <b>4.2</b> 工具的「打开 Dashboard」→ <code>open http://127.0.0.1:&lt;port&gt;/</code>。</div>
+
+<h2 id="review">自检</h2>
+<p><b>Spec 覆盖</b>：§7 趋势 view（全部图表 + 需关注 + 历史）✅、§7 部署 view（会话列表/focus/检查点时间线/finalVerdict）✅、§6.1 复制 id ✅、缺数据≠零 ✅、明暗双模式 ✅。<b>未覆盖（有意，归工具 plan）</b>：/api server 实现、打包、「立即分析/开始部署观察」触发按钮（网页不触发，工具菜单触发）。<b>占位扫描</b>：无。<b>依赖</b>：T1 依赖 Plan A 产出真实数据。</p>
+
+</main>
+</div>
+</body>
+</html>

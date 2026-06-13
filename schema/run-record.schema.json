@@ -1,0 +1,78 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "RunRecord",
+  "type": "object",
+  "required": ["id", "schemaVersion", "startedAt", "window", "trigger", "revision", "status", "errorCategories", "attentionItems", "comparisonNote"],
+  "properties": {
+    "id": { "type": "string" },
+    "schemaVersion": { "const": 1 },
+    "startedAt": { "type": "string" },
+    "window": {
+      "type": "object",
+      "required": ["startUTC", "endUTC", "hours"],
+      "properties": {
+        "startUTC": { "type": "string" },
+        "endUTC": { "type": "string" },
+        "hours": { "type": "number" }
+      }
+    },
+    "trigger": { "enum": ["scheduled", "manual", "catchup"] },
+    "revision": { "type": "string" },
+    "status": { "enum": ["ok", "attention", "partial"] },
+    "fetchNotes": { "type": "string" },
+    "errorCategories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "count", "ratePerHour", "trend", "userImpact", "verdict"],
+        "properties": {
+          "name": { "type": "string" },
+          "count": { "type": "integer" },
+          "ratePerHour": { "type": "number" },
+          "trend": { "enum": ["up", "down", "flat", "new", "gone", "new_baseline"] },
+          "userImpact": { "type": "string" },
+          "verdict": { "enum": ["needs_attention", "stable_acceptable", "resolved"] }
+        }
+      }
+    },
+    "attentionItems": { "type": "array", "items": { "type": "string" } },
+    "latency": {
+      "type": ["object", "null"],
+      "properties": {
+        "p50s": { "type": ["number", "null"] },
+        "p95s": { "type": ["number", "null"] },
+        "p99s": { "type": ["number", "null"] },
+        "slowStreamCount": { "type": "integer" },
+        "slowestLane": {
+          "type": ["object", "null"],
+          "properties": {
+            "model": { "type": "string" },
+            "provider": { "type": "string" },
+            "tps": { "type": ["number", "null"] },
+            "durationS": { "type": "number" }
+          }
+        },
+        "reading": { "type": "string" }
+      }
+    },
+    "fixers": {
+      "type": ["object", "null"],
+      "properties": {
+        "unescapedFired": { "type": "integer" },
+        "curlyFired": { "type": "integer" },
+        "passthrough": { "type": "integer" }
+      }
+    },
+    "ga4": {
+      "type": ["object", "null"],
+      "properties": {
+        "exceptions": { "type": "object" },
+        "firstCharBuckets": { "type": "object" },
+        "tokenByTier": { "type": "object" },
+        "creditConsume": { "type": "integer" },
+        "creditUsed": { "type": "integer" }
+      }
+    },
+    "comparisonNote": { "type": "string" }
+  }
+}
