@@ -116,6 +116,15 @@ main { max-width: 1234px; margin: 0 auto; padding: 18px 24px 60px; display: flex
 .rp-mini { font-size: 11.5px; color: var(--faint); margin-left: 2px; }
 .report .rp-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
 .report .rev { font-size: 11px; color: var(--faint); }
+.id-copy { border: 1px solid var(--border); background: var(--surface); color: var(--sub); font-size: 11px; padding: 3px 9px; border-radius: 7px; cursor: pointer; white-space: nowrap; }
+.id-copy:hover { color: var(--text); border-color: var(--faint); }
+.toast {
+  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(8px);
+  background: var(--text); color: var(--surface); font-size: 12.5px; font-weight: 600;
+  padding: 8px 16px; border-radius: 999px; box-shadow: var(--shadow);
+  opacity: 0; transition: opacity .2s ease, transform .2s ease; z-index: 100; pointer-events: none;
+}
+.toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 .badge-window, .badge-trigger { font-size: 11px; font-weight: 600; color: var(--sub); background: var(--chip); padding: 2px 8px; border-radius: 6px; }
 .report .summary { margin-top: 14px; }
 .subh { font-size: 13px; font-weight: 700; margin: 20px 0 9px; display: flex; align-items: center; gap: 8px; }

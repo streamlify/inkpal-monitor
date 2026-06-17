@@ -285,11 +285,16 @@ function reportHead(sel) {
         h("button", { class: "icon-btn", title: "明暗切换", onclick: toggleTheme }, dark() ? "☀" : "☾"))));
 }
 
+// transient "copied" chip — fades in, auto-hides
+function toast(msg) {
+  const el = h("div", { class: "toast" }, msg);
+  document.body.append(el);
+  requestAnimationFrame(() => el.classList.add("show"));
+  setTimeout(() => { el.classList.remove("show"); setTimeout(() => el.remove(), 250); }, 1400);
+}
 function copyId(id) {
-  return h("button", { class: "icon-btn", title: "复制 id（粘进 Claude Code 会话追问这份报告）",
-    onclick: (e) => {
-      navigator.clipboard.writeText(id).then(() => { const b = e.currentTarget; const o = b.textContent; b.textContent = "✓"; setTimeout(() => b.textContent = o, 1200); });
-    } }, "⧉");
+  return h("button", { class: "id-copy mono", title: "点击复制 report id（粘进 Claude Code 会话追问这份报告）",
+    onclick: () => { navigator.clipboard.writeText(id).then(() => toast("已复制 report id ✓"), () => toast("复制失败")); } }, "id " + id + "  ⧉");
 }
 
 function runCardsRow(runs) {
