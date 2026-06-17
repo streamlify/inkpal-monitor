@@ -78,36 +78,61 @@ main { max-width: 1234px; margin: 0 auto; padding: 18px 24px 60px; display: flex
 .check-head .t { font-size: 12.5px; font-weight: 700; }
 .check-head .hint { font-size: 11.5px; color: var(--sub); }
 .check-head .hint.right { margin-left: auto; color: var(--faint); }
-.check-row { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; }
-.check {
-  width: 184px; flex-shrink: 0; cursor: pointer;
+/* ---------- run-card row (one card per analysis run) ---------- */
+/* overflow-x:auto makes overflow-y compute to auto, which clips the selected card's 1px ring —
+   pad top/bottom so the highlight border isn't cut off */
+/* pad all sides so the selected card's 1px ring isn't clipped at the scroll edges (top/left/right) */
+.runcard-row { display: flex; gap: 10px; overflow-x: auto; padding: 3px 4px 6px; }
+.runcard-row > .runcard:last-child { margin-right: 2px; }   /* extra room so the ring shows at full right-scroll */
+.runcard {
+  width: 200px; flex-shrink: 0; cursor: pointer;
   background: var(--surface); border: 1px solid var(--border);
-  border-radius: 12px; padding: 13px; transition: border-color .12s, box-shadow .12s;
+  border-radius: 12px; padding: 12px 13px; transition: border-color .12s, box-shadow .12s;
 }
-.check.on { background: var(--card-sel); }
-.check .ch-top { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; }
-.check .nm { font-size: 12px; font-weight: 600; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.runcard.on { background: var(--card-sel); }
+.runcard .rc-top { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; }
+.runcard .rc-top .tm { font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.runcard .rc-top .trg { margin-left: auto; font-size: 10px; font-weight: 600; color: var(--sub); background: var(--chip); padding: 1px 6px; border-radius: 5px; }
+.runcard .rc-top .trg.clock { background: transparent; padding: 0; color: var(--faint); display: inline-flex; align-items: center; }
+/* error on top, slow below — both numbers leading-aligned (same left edge); count's attention right,
+   slow's p95/window meta trails it */
+.runcard .rc-row { display: flex; align-items: baseline; gap: 4px; }
+.runcard .rc-row + .rc-row { margin-top: 3px; }
+.runcard .rc-row .v { font-size: 18px; font-weight: 700; letter-spacing: -.3px; }
+.runcard .rc-row .v.slow.hot { color: var(--attention); }
+.runcard .rc-row .u { font-size: 11px; color: var(--sub); font-weight: 600; }
+.runcard .rc-row .rc-attn { margin-left: auto; font-size: 10.5px; font-weight: 600; color: var(--attention); }
+.runcard .rc-row .rc-meta { margin-left: 10px; font-size: 10.5px; color: var(--faint); white-space: nowrap; }
 .ck { width: 18px; height: 18px; border-radius: 999px; display: grid; place-items: center; flex-shrink: 0; }
 .ck.ok { background: transparent; border: 1.6px solid currentColor; }
 .ck.bad { color: #fff; font-size: 11px; font-weight: 800; line-height: 1; }
-.check .ch-val { display: flex; align-items: baseline; gap: 4px; }
-.check .ch-val .v { font-size: 23px; font-weight: 700; letter-spacing: -.5px; }
-.check .ch-val .u { font-size: 11.5px; color: var(--sub); font-weight: 600; }
-.check .ch-val .tr { margin-left: auto; font-size: 11px; font-weight: 700; color: var(--faint); }
-.check .ch-rate { font-size: 10.5px; color: var(--faint); margin: 1px 0 8px; }
-.ch-divider { flex-shrink: 0; width: 1px; background: var(--border); margin: 6px 7px; }
 
-/* ---------- selected-check detail ---------- */
-.detail .dt-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
-.detail .dot { width: 11px; height: 11px; border-radius: 3px; }
-.detail .nm { font-size: 15px; font-weight: 700; }
-.detail .sub { font-size: 11.5px; color: var(--faint); }
-.detail .vd { font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 6px; }
-.detail .vd.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
-.detail .vd.bad { color: var(--attention); background: color-mix(in srgb, var(--attention) 12%, transparent); }
-.detail .cur { margin-left: auto; font-size: 11px; color: var(--sub); }
-.detail .cur strong { font-size: 13px; color: var(--text); }
-.detail .dt-text { font-size: 13px; line-height: 1.65; margin: 0; max-width: 880px; }
+/* ---------- selected run's full report ---------- */
+.report .rp-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.report .rp-title { display: flex; align-items: center; gap: 10px; }
+.report .rp-title .dt { font-size: 17px; font-weight: 700; }
+.rp-toggle { border: 0; background: transparent; color: var(--sub); font-size: 13px; cursor: pointer; padding: 0 2px 0 0; line-height: 1; }
+.rp-toggle:hover { color: var(--text); }
+.rp-mini { font-size: 11.5px; color: var(--faint); margin-left: 2px; }
+.report .rp-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.report .rev { font-size: 11px; color: var(--faint); }
+.badge-window, .badge-trigger { font-size: 11px; font-weight: 600; color: var(--sub); background: var(--chip); padding: 2px 8px; border-radius: 6px; }
+.report .summary { margin-top: 14px; }
+.subh { font-size: 13px; font-weight: 700; margin: 20px 0 9px; display: flex; align-items: center; gap: 8px; }
+.subh .n { font-size: 11px; color: var(--faint); }
+.rp-table { border-collapse: collapse; width: 100%; }
+.rp-table th { font-size: 10.5px; font-weight: 700; color: var(--faint); text-align: left; padding: 0 10px 7px; text-transform: uppercase; letter-spacing: .4px; }
+.rp-table th.num, .rp-table td.num { text-align: right; }
+.rp-table td { font-size: 12px; padding: 7px 10px; border-top: 1px solid var(--sep); vertical-align: top; }
+.rp-table td.sub { color: var(--sub); }
+.cat-dot { display: inline-flex; align-items: center; gap: 7px; }
+.cat-dot .d { width: 9px; height: 9px; border-radius: 3px; flex-shrink: 0; }
+.rp-text { font-size: 12.5px; line-height: 1.6; margin: 0; }
+.rp-list { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.7; }
+.lanes { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 9px; }
+.lanes .lane { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--sub); }
+.lanes .lane .d { width: 9px; height: 9px; border-radius: 3px; }
+.report .sub { color: var(--sub); }
 
 /* ---------- merged graphs ---------- */
 .graphs { display: flex; flex-direction: column; gap: 18px; background: var(--panel); }
@@ -118,6 +143,7 @@ main { max-width: 1234px; margin: 0 auto; padding: 18px 24px 60px; display: flex
 .panel .p-head .p-t { font-size: 12px; font-weight: 600; color: var(--sub); }
 .panel .p-head .p-toggle { margin-left: auto; }
 .panel-sep { height: 1px; background: var(--sep); }
+.chart-box.interactive [data-seg] { cursor: pointer; }
 .empty-mini { padding: 28px 0; text-align: center; color: var(--faint); font-size: 12px; }
 
 /* ---------- legend ---------- */

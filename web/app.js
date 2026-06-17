@@ -20,7 +20,7 @@ const fmt = (n) => (n == null ? "—" : Math.round(n * 10) / 10);
 function svgBox(markup) { const d = h("div"); d.innerHTML = markup; return d; }
 
 /* ------------------------------- app state ------------------------------- */
-const state = { range: "1D", type: "bar", sel: null, slowEmph: null, runs: [], source: "sample" };
+const state = { range: "1D", type: "bar", selRun: null, errEmph: null, slowEmph: null, reportCollapsed: false, runs: [], source: "sample", scroll: {} };
 
 /* ===================== seeded hourly sample data (dev) =================== */
 function mulberry32(a) {
@@ -114,6 +114,16 @@ const sortedRuns = () => state.runs.slice().sort((a, b) => (a.id < b.id ? -1 : 1
 const hourlyRuns = () => sortedRuns().filter((r) => ((r.window && r.window.hours) || 24) <= 1);
 const hourLabel = (id) => (id || "").slice(11, 13) + ":" + (id || "").slice(13, 15);
 const dateOf = (id) => (id || "").slice(0, 10);
+// display times come from the window's UTC timestamps converted to LOCAL (ids are written in UTC,
+// so labelling off the id would show UTC). window.startUTC = the analyzed clock hour's start.
+const _p2 = (n) => String(n).padStart(2, "0");
+const startUTCof = (r) => (r.window && r.window.startUTC) || r.startedAt || null;
+const localHM = (utc) => { const d = new Date(utc); return _p2(d.getHours()) + ":" + _p2(d.getMinutes()); };
+const localDateKey = (utc) => { const d = new Date(utc); return d.getFullYear() + "-" + _p2(d.getMonth() + 1) + "-" + _p2(d.getDate()); };
+const localStamp = (utc) => localDateKey(utc) + " " + localHM(utc);
+const labelHM = (r) => { const u = startUTCof(r); return u ? localHM(u) : hourLabel(r.id); };
+const dayKey = (r) => { const u = startUTCof(r); return u ? localDateKey(u) : dateOf(r.id); };
+const stampOf = (r) => { const u = startUTCof(r); return u ? localStamp(u) : (r.id || "").replace("T", " ").replace(/(\d{2})(\d{2})$/, "$1:$2"); };
 const trendWord = { up: "上升", down: "下降", flat: "持平", new: "新出现", gone: "消失", new_baseline: "基线" };
 const trendGlyph = { up: "↑", down: "↓", flat: "→", new: "✦", gone: "○", new_baseline: "·" };
 
@@ -133,9 +143,9 @@ const laneKey = (l) => l.model + (l.provider ? " / " + l.provider : "");
 // Buckets for charts. 1D → last 24 hourly records; 7D/30D → daily buckets (sum/max over the day).
 function buckets(range) {
   const all = hourlyRuns();
-  if (range === "1D") return all.slice(-24).map((r) => ({ label: hourLabel(r.id), runs: [r], rep: r }));
+  if (range === "1D") return all.slice(-24).map((r) => ({ label: labelHM(r), runs: [r], rep: r }));
   const byDay = new Map();
-  all.forEach((r) => { const d = dateOf(r.id); (byDay.get(d) || byDay.set(d, []).get(d)).push(r); });
+  all.forEach((r) => { const d = dayKey(r); (byDay.get(d) || byDay.set(d, []).get(d)).push(r); });
   const days = [...byDay.keys()].sort();
   const take = range === "7D" ? 7 : 30;
   return days.slice(-take).map((d) => { const runs = byDay.get(d); return { label: d.slice(5), runs, rep: runs[runs.length - 1] }; });
@@ -173,50 +183,41 @@ function latChartData(bk) {
 
 const LAT_SERIES = [{ key: "p95", name: "p95", color: "#e8973a" }, { key: "p99", name: "p99", color: "#e0584c" }];
 
-/* ------------------------------ check models ----------------------------- */
-const SLOW_COLORS = { p95: "#e8973a", p99: "#e0584c", slow: "#8a78d6", tps: "#4f86e0" };
-// the per-hour sparkline series (always last-24 hourly, range-independent)
-function spark() { return hourlyRuns().slice(-24); }
+/* --------------------------- run report helpers -------------------------- */
+const triggerLabel = { scheduled: "定时", manual: "手动", catchup: "补跑" };
+const CLOCK_SVG = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.4"/><path d="M8 4.4V8l2.4 1.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+// run-card top-right badge: clock icon for 定时, nothing for 手动, small label for 补跑
+function trgBadge(trigger) {
+  if (trigger === "manual") return null;
+  if (trigger === "scheduled") return h("span", { class: "trg clock", title: "定时", html: CLOCK_SVG });
+  return h("span", { class: "trg" }, triggerLabel[trigger] || trigger || "");
+}
+// per-key colors, consistent with the error chart series (so report dots match the bars)
+function errColorMap() { const m = {}; errSeriesActive().forEach((s) => (m[s.key] = s.color)); return m; }
+const errColorOf = (name, map) => map[errKey(name)] || "#9aa0aa";
+function modelColorMap() { const m = {}; modelSeries().forEach((s) => (m[s.key] = s.color)); return m; }
 
-function buildChecks(latest) {
-  const sp = spark();
-  const lat = (latest && latest.latency) || {};
-  const errChecks = errSeriesActive().map((c) => {
-    // aggregate ALL latest categories mapping to this key (free-form names can collapse to one known key)
-    const matching = (latest.errorCategories || []).filter((x) => errKey(x.name) === c.key);
-    const count = matching.reduce((a, x) => a + (x.count || 0), 0);
-    const rate = matching.reduce((a, x) => a + (x.ratePerHour || 0), 0);
-    const trend = matching[0] ? matching[0].trend : "flat";
-    const verdict = count > 0 && matching.some((x) => x.verdict === "needs_attention") ? "needs_attention" : "stable";
-    const impact = matching[0] ? matching[0].userImpact : "—";
-    return {
-      group: "error", key: c.key, name: c.name, color: c.color, value: String(count), unit: "起",
-      rate: fmt(rate) + "/h", trend, verdict,
-      hourly: sp.map((r) => mapErrs(r)[c.key] || 0),
-      text: `本窗口 ${count} 起 · ${fmt(rate)}/h · 趋势${trendWord[trend] || trend}。用户影响：${impact}`,
-    };
-  });
-  const lane = lat.slowestLane;
-  const slowChecks = [
-    { group: "slow", key: "p95", name: "p95 延迟", sub: "秒", color: SLOW_COLORS.p95, value: fmt(lat.p95s), unit: "s",
-      rate: "p50 " + fmt(lat.p50s) + "s", trend: "flat", verdict: "stable",
-      hourly: sp.map((r) => Math.round((r.latency || {}).p95s || 0)),
-      text: `p95 ${fmt(lat.p95s)}s / p99 ${fmt(lat.p99s)}s。${lat.reading || "—"}` },
-    { group: "slow", key: "p99", name: "p99 延迟", sub: "秒", color: SLOW_COLORS.p99, value: fmt(lat.p99s), unit: "s",
-      rate: "尾部", trend: "flat", verdict: "stable",
-      hourly: sp.map((r) => Math.round((r.latency || {}).p99s || 0)),
-      text: `尾部延迟 p99 ${fmt(lat.p99s)}s。受最慢 lane 影响；${lat.reading || "无 timeout"}。` },
-    { group: "slow", key: "slow", name: "Slow Stream", sub: "TPS<15", color: SLOW_COLORS.slow, value: String(lat.slowStreamCount ?? 0), unit: "起",
-      rate: fmt((lat.slowStreamCount ?? 0)) + "/h", trend: "flat", verdict: "stable",
-      hourly: sp.map((r) => (r.latency || {}).slowStreamCount || 0),
-      text: `本窗口 Slow Stream ${lat.slowStreamCount ?? 0} 起。${lat.reading || "下方柱按慢速模型分色。"}` },
-    { group: "slow", key: "tps", name: "最慢 lane", sub: lane ? `${lane.model} / ${lane.provider}` : "—", color: SLOW_COLORS.tps,
-      value: lane && lane.tps != null ? String(lane.tps) : "—", unit: "TPS", rate: lane && lane.durationS ? lane.durationS + "s 最慢" : "—",
-      trend: "flat", verdict: lane && lane.tps != null && lane.tps < 2 ? "needs_attention" : "stable",
-      hourly: sp.map((r) => { const l = (r.latency || {}).slowestLane; return l && l.tps != null ? l.tps : 0; }),
-      text: lane ? `最慢 lane ${lane.model} / ${lane.provider} @ ${lane.tps} TPS${lane.durationS ? "，耗时 " + lane.durationS + "s" : ""}。${lat.reading || ""}` : "本窗口无 Slow Stream。" },
-  ];
-  return { slowChecks, errChecks };
+const SLOW_ALERT_PER_H = 10;   // Slow Stream rate (per hour) that flags a run regardless of skill status
+function runStats(run) {
+  const lat = run.latency || {};
+  const hours = (run.window && run.window.hours) || 1;
+  const slow = lat.slowStreamCount ?? 0;
+  const slowHigh = slow / Math.max(hours, 1) >= SLOW_ALERT_PER_H;
+  const status = run.status || "ok";
+  return {
+    errTotal: (run.errorCategories || []).reduce((a, c) => a + (c.count || 0), 0),
+    p95: lat.p95s, p99: lat.p99s, slow, slowHigh,
+    attn: (run.attentionItems || []).length, status,
+    // effective health for the icon: errors (skill status) OR a slow-stream spike → attention
+    eff: slowHigh && status === "ok" ? "attention" : status,
+  };
+}
+function statusDot(status) {
+  const ok = status === "ok";
+  const col = sem(ok ? "ok" : status === "partial" ? "warn" : "attention", dark());
+  if (ok) return h("span", { class: "ck ok", style: `border-color:${col}`,
+    html: `<svg width="10" height="10" viewBox="0 0 16 16" fill="none"><path d="M3.5 8.5l3 3 6-7" stroke="${col}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>` });
+  return h("span", { class: "ck bad", style: `background:${col}` }, status === "partial" ? "·" : "!");
 }
 
 /* ------------------------------- UI atoms -------------------------------- */
@@ -224,22 +225,22 @@ function seg(options, value, onPick) {
   return h("div", { class: "seg" }, options.map((o) =>
     h("button", { class: o.v === value ? "on" : "", onclick: () => onPick(o.v) }, o.l)));
 }
-function checkMark(verdict) {
-  const ok = verdict === "stable";
-  const col = sem(ok ? "ok" : "attention", dark());
-  if (ok) return h("span", { class: "ck ok", style: `border-color:${col}`,
-    html: `<svg width="10" height="10" viewBox="0 0 16 16" fill="none"><path d="M3.5 8.5l3 3 6-7" stroke="${col}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>` });
-  return h("span", { class: "ck bad", style: `background:${col}` }, "!");
-}
-function checkCard(c, selected, onClick) {
-  const attn = c.verdict === "needs_attention";
-  return h("div", { class: "check" + (selected ? " on" : ""), style: selected ? `border-color:${c.color};box-shadow:0 0 0 1px ${c.color}` : "", onclick: onClick },
-    h("div", { class: "ch-top" }, checkMark(c.verdict), h("span", { class: "nm" }, c.name)),
-    h("div", { class: "ch-val" },
-      h("span", { class: "v mono" }, c.value), h("span", { class: "u" }, c.unit),
-      h("span", { class: "tr", style: attn ? `color:${sem(c.trend === "up" || c.trend === "new" ? "warn" : "ok", dark())}` : "" }, trendGlyph[c.trend] || "")),
-    h("div", { class: "ch-rate" }, c.rate),
-    svgBox(sparklineSVG(c.hourly, c.color, 158, 26)));
+// one card per analysis run — the button that loads that run's full report below
+function runCard(run, selected) {
+  const s = runStats(run);
+  const col = sem(s.eff === "ok" ? "ok" : s.eff === "partial" ? "warn" : "attention", dark());
+  return h("div", { class: "runcard" + (selected ? " on" : ""),
+    style: selected ? `border-color:${col};box-shadow:0 0 0 1px ${col}` : "",
+    onclick: () => { state.selRun = run.id; render(); } },
+    h("div", { class: "rc-top" }, statusDot(s.eff), h("span", { class: "tm mono" }, stampOf(run)), trgBadge(run.trigger)),
+    h("div", { class: "rc-row" },
+      h("span", { class: "v mono", style: s.errTotal ? "" : "color:var(--sub)" }, String(s.errTotal)),
+      h("span", { class: "u" }, "错误"),
+      s.attn ? h("span", { class: "rc-attn" }, `${s.attn} 关注`) : null),
+    h("div", { class: "rc-row" },
+      h("span", { class: "v mono slow" + (s.slowHigh ? " hot" : "") }, String(s.slow)),
+      h("span", { class: "u" }, "slow"),
+      h("span", { class: "rc-meta mono" }, `p95 ${fmt(s.p95)}s · ${(run.window && run.window.hours) || 1}h`)));
 }
 function legendEl(items, emph, onPick) {
   return h("div", { class: "legend" }, items.map((s) => {
@@ -252,52 +253,36 @@ function legendEl(items, emph, onPick) {
 
 /* ------------------------------- top render ------------------------------ */
 function render() {
-  const y = window.scrollY;   // full-DOM rebuild resets scroll; emphasis/toggle keeps the same height, so restore it
+  const y = window.scrollY;   // full-DOM rebuild resets scroll; restore vertical + horizontal offsets
   app().innerHTML = "";
-  const runs = hourlyRuns();
+  // ALL runs (hourly + catchup + manual), ordered by the SAME time shown on the card (window start,
+  // local) so position always matches the displayed time — id-order diverges for manual/multi-hour runs
+  const runs = state.runs.slice().sort((a, b) =>
+    ((startUTCof(a) ? Date.parse(startUTCof(a)) : 0) - (startUTCof(b) ? Date.parse(startUTCof(b)) : 0)) || (a.id < b.id ? -1 : 1));
   if (!runs.length) { app().append(emptyState()); return; }
-  const latest = runs[runs.length - 1];
-  const { slowChecks, errChecks } = buildChecks(latest);
-  if (!state.sel) {
-    const firstAttn = [...slowChecks, ...errChecks].find((c) => c.verdict === "needs_attention");
-    state.sel = firstAttn ? { group: firstAttn.group, key: firstAttn.key } : { group: "error", key: errChecks[0].key };
-  }
-  const selCheck = (state.sel.group === "slow" ? slowChecks : errChecks).find((c) => c.key === state.sel.key)
-    || errChecks[0];
+  if (!state.selRun || !runs.some((r) => r.id === state.selRun)) state.selRun = runs[runs.length - 1].id;
+  const sel = runs.find((r) => r.id === state.selRun);
 
-  app().append(
-    summaryStrip(latest, slowChecks, errChecks),
-    cardRow(slowChecks, errChecks, selCheck),
-    detailBlock(selCheck),
-    graphsBlock(selCheck));
+  app().append(reportHead(sel), runCardsRow(runs), runReport(sel), graphsBlock());
+  // restore (or default-to-rightmost = latest) horizontal scroll for the run row + chart plots.
+  // listener added AFTER the programmatic set so restoring doesn't self-record.
+  app().querySelectorAll("[data-scrollkey]").forEach((el) => {
+    const k = el.getAttribute("data-scrollkey");
+    el.scrollLeft = k in state.scroll ? state.scroll[k] : el.scrollWidth;
+    el.addEventListener("scroll", () => { state.scroll[k] = el.scrollLeft; });
+  });
   window.scrollTo(0, y);
 }
 
-function summaryStrip(latest, slowChecks, errChecks) {
-  const errTotal = (latest.errorCategories || []).reduce((a, c) => a + (c.count || 0), 0);
-  const attnCount = (latest.attentionItems || []).length
-    || [...slowChecks, ...errChecks].filter((c) => c.verdict === "needs_attention").length;
-  const p95 = (latest.latency || {}).p95s;
-  const slow = (latest.latency || {}).slowStreamCount ?? 0;
-  const cells = [
-    { l: "状态", v: latest.status === "ok" ? "正常" : (latest.status === "attention" ? "需关注" : "部分"), tone: latest.status === "ok" ? "ok" : "attention" },
-    { l: "ERROR", v: errTotal },
-    { l: "p95 延迟", v: fmt(p95) + "s" },
-    { l: "Slow Stream", v: slow + " 起" },
-    { l: "需关注", v: attnCount + " 项", tone: attnCount ? "attention" : "ok" },
-  ];
-  return h("div", { class: "report-head" },
+function reportHead(sel) {
+  return h("div", { class: "report-head slim" },
     h("div", { class: "rh-title" },
-      h("div", {}, h("div", { class: "t" }, "定时分析报告"),
-        h("div", { class: "sub mono" }, latest.id.replace("T", " ").replace(/(\d{2})(\d{2})$/, "$1:$2") + " · " + ((latest.window && latest.window.hours) || 1) + "h 窗口 · " + (latest.trigger || "scheduled"))),
+      h("div", {}, h("div", { class: "t" }, "InkPal Monitor 报告"),
+        h("div", { class: "sub mono" }, "趋势图：过去 " + (state.range === "1D" ? "24 小时（按小时）" : state.range === "7D" ? "7 天" : "30 天"))),
       h("div", { class: "rh-right" },
         state.source === "sample" && h("span", { class: "src-badge" }, "Sample data"),
-        seg([{ l: "1 Day", v: "1D" }, { l: "7 Day", v: "7D" }, { l: "30 Day", v: "30D" }], state.range, (v) => { state.range = v; render(); renderTopbar(); }),
-        h("button", { class: "icon-btn", title: "明暗切换", onclick: toggleTheme }, dark() ? "☀" : "☾"),
-        copyId(latest.id))),
-    h("div", { class: "summary" }, cells.map((c) =>
-      h("div", { class: "sm-cell" }, h("div", { class: "l" }, c.l),
-        h("div", { class: "v mono", style: c.tone ? `color:var(--${c.tone})` : "" }, String(c.v))))));
+        seg([{ l: "1 Day", v: "1D" }, { l: "7 Day", v: "7D" }, { l: "30 Day", v: "30D" }], state.range, (v) => { state.range = v; state.scroll = {}; render(); renderTopbar(); }),
+        h("button", { class: "icon-btn", title: "明暗切换", onclick: toggleTheme }, dark() ? "☀" : "☾"))));
 }
 
 function copyId(id) {
@@ -307,34 +292,80 @@ function copyId(id) {
     } }, "⧉");
 }
 
-function cardRow(slowChecks, errChecks, selCheck) {
-  const attnAll = [...slowChecks, ...errChecks].filter((c) => c.verdict === "needs_attention").length;
-  const row = h("div", { class: "check-row" });
-  slowChecks.forEach((c) => row.append(checkCard(c, selCheck === c, () => { state.sel = { group: "slow", key: c.key }; render(); })));
-  row.append(h("div", { class: "ch-divider" }));
-  errChecks.forEach((c) => row.append(checkCard(c, selCheck === c, () => { state.sel = { group: "error", key: c.key }; render(); })));
+function runCardsRow(runs) {
+  const recent = runs.slice(-48);                 // cap the row; oldest→newest (latest on the right)
+  const row = h("div", { class: "runcard-row", "data-scrollkey": "runs" });
+  recent.forEach((r) => row.append(runCard(r, r.id === state.selRun)));
   return h("div", { class: "card" },
     h("div", { class: "check-head" },
-      h("span", { class: "t" }, "检查项"),
-      h("span", { class: "hint" }, `延迟 ${slowChecks.length} · 错误 ${errChecks.length} · `,
-        attnAll ? h("span", { style: "color:var(--attention);font-weight:600" }, `${attnAll} 项需关注`) : "全部稳定"),
-      h("span", { class: "hint right" }, "延迟与错误同次产生 · 点击查看详情 →")),
+      h("span", { class: "t" }, "分析报告"),
+      h("span", { class: "hint" }, `${recent.length} 次 · 每整点自动 + 手动`),
+      h("span", { class: "hint right" }, "点击任意一次查看完整报告 ↓")),
     row);
 }
 
-function detailBlock(c) {
-  const stable = c.verdict !== "needs_attention";
-  return h("div", { class: "card detail" },
-    h("div", { class: "dt-head" },
-      h("span", { class: "dot", style: `background:${c.color}` }),
-      h("span", { class: "nm" }, c.name),
-      c.sub && h("span", { class: "sub mono" }, c.sub),
-      h("span", { class: "vd " + (stable ? "ok" : "bad") }, stable ? "stable · 可接受" : "需关注"),
-      h("span", { class: "cur" }, "当前 ", h("strong", { class: "mono" }, c.value + c.unit), "  ", c.rate)),
-    h("p", { class: "dt-text" }, c.text));
+// the selected run's full report, rendered from its RunRecord
+function runReport(run) {
+  const s = runStats(run), lat = run.latency || {};
+  const cmap = errColorMap(), mmap = modelColorMap();
+  const tone = s.eff === "ok" ? "ok" : s.eff === "partial" ? "warn" : "attention";
+  const cats = (run.errorCategories || []).slice().sort((a, b) => (b.count || 0) - (a.count || 0));
+  const metric = (l, v, t) => h("div", { class: "sm-cell" }, h("div", { class: "l" }, l),
+    h("div", { class: "v mono", style: t ? `color:var(--${t})` : "" }, String(v)));
+  const catRows = cats.length ? cats.map((c) => {
+    const attn = c.verdict === "needs_attention";
+    return h("tr", {},
+      h("td", {}, h("span", { class: "cat-dot" }, h("span", { class: "d", style: `background:${errColorOf(c.name, cmap)}` }), c.name)),
+      h("td", { class: "num mono" }, String(c.count ?? 0)),
+      h("td", { class: "num mono sub" }, fmt(c.ratePerHour) + "/h"),
+      h("td", { class: "sub" }, (trendGlyph[c.trend] || "") + " " + (trendWord[c.trend] || c.trend || "")),
+      h("td", { class: "sub" }, c.userImpact || "—"),
+      h("td", { class: "num", style: `color:var(--${attn ? "attention" : "ok"});font-weight:600` }, attn ? "需关注" : "stable"));
+  }) : [h("tr", {}, h("td", { colspan: "6", class: "sub" }, "本次无错误"))];
+  const slowLanes = (lat.slowLanes || []).filter((l) => l.count);
+  const laneStr = lat.slowestLane ? `${lat.slowestLane.model} / ${lat.slowestLane.provider} @ ${lat.slowestLane.tps} TPS${lat.slowestLane.durationS ? "，" + lat.slowestLane.durationS + "s" : ""}` : "无";
+  const collapsed = state.reportCollapsed;
+
+  const head = h("div", { class: "rp-head" },
+    h("div", { class: "rp-title" },
+      h("button", { class: "rp-toggle", title: collapsed ? "展开" : "折叠",
+        onclick: () => { state.reportCollapsed = !state.reportCollapsed; render(); } }, collapsed ? "▸" : "▾"),
+      statusDot(s.eff),
+      h("span", { class: "dt" }, stampOf(run)),
+      h("span", { class: "badge-window" }, ((run.window && run.window.hours) || 1) + "h"),
+      h("span", { class: "badge-trigger" }, triggerLabel[run.trigger] || run.trigger || ""),
+      collapsed ? h("span", { class: "rp-mini mono" }, `ERROR ${s.errTotal} · p95 ${fmt(s.p95)}s · slow ${s.slow}${s.attn ? " · " + s.attn + " 关注" : ""}`) : null),
+    h("div", { class: "rp-right" }, run.revision && h("span", { class: "rev mono" }, run.revision), copyId(run.id)));
+
+  if (collapsed) return h("div", { class: "card report collapsed" }, head);
+
+  return h("div", { class: "card report" }, head,
+    h("div", { class: "summary" },
+      metric("状态", s.eff === "ok" ? "正常" : s.eff === "partial" ? "部分" : "需关注", tone),
+      metric("ERROR", s.errTotal),
+      metric("p95", fmt(s.p95) + "s"),
+      metric("p99", fmt(s.p99) + "s"),
+      metric("Slow Stream", s.slow + " 起", s.slowHigh ? "attention" : null),
+      metric("需关注", s.attn + " 项", s.attn ? "attention" : "ok")),
+    h("div", { class: "subh" }, h("span", { class: "n mono" }, "①"), "错误分类"),
+    h("table", { class: "rp-table" },
+      h("thead", {}, h("tr", {}, ["类别", "数量", "频率", "趋势", "用户影响", "判定"].map((t, i) =>
+        h("th", { class: i === 1 || i === 2 || i === 5 ? "num" : "" }, t)))),
+      h("tbody", {}, catRows)),
+    h("div", { class: "subh" }, h("span", { class: "n mono" }, "②"), "延迟与 Slow Stream"),
+    h("p", { class: "rp-text" }, `p50 ${fmt(lat.p50s)}s / p95 ${fmt(lat.p95s)}s / p99 ${fmt(lat.p99s)}s · Slow Stream ${s.slow} 起。最慢 lane：`, h("code", {}, laneStr),
+      lat.reading ? h("span", { class: "sub", style: "display:block;margin-top:5px" }, lat.reading) : ""),
+    slowLanes.length ? h("div", { class: "lanes" }, slowLanes.map((l) =>
+      h("span", { class: "lane" }, h("span", { class: "d", style: `background:${mmap[laneKey(l)] || "#9aa0ac"}` }), `${l.model}${l.provider ? " / " + l.provider : ""} ×${l.count}`))) : null,
+    h("div", { class: "subh" }, h("span", { class: "n mono" }, "③"), "需关注"),
+    (run.attentionItems || []).length
+      ? h("ul", { class: "rp-list" }, run.attentionItems.map((t) => h("li", {}, typeof t === "string" ? t : t.text)))
+      : h("p", { class: "sub", style: "margin:0" }, "无"),
+    h("div", { class: "subh" }, h("span", { class: "n mono" }, "④"), "与上期对比"),
+    h("p", { class: "rp-text sub", style: "margin:0" }, run.comparisonNote || "—"));
 }
 
-function graphsBlock(selCheck) {
+function graphsBlock() {
   const bk = buckets(state.range);
   const rangeLabel = state.range === "1D" ? "过去 24 小时 · 按小时" : state.range === "7D" ? "过去 7 天" : "过去 30 天";
   const W = ((document.querySelector("main") || {}).clientWidth || 1100) - 96;
@@ -342,32 +373,41 @@ function graphsBlock(selCheck) {
   const minSlot = state.range === "1D" ? 54 : state.range === "30D" ? 42 : 0;
   const models = modelSeries();
   const eseries = errSeriesActive();
-  const errEmph = selCheck.group === "error" ? selCheck.key : null;
+  const errEmph = state.errEmph;
   const toggle = seg([{ l: "Bar", v: "bar" }, { l: "Line", v: "line" }], state.type, (v) => { state.type = v; render(); });
-  // click a category in the legend to highlight it (error → also selects the card; slow → toggles model emphasis)
-  const errPick = (k) => { state.sel = { group: "error", key: k }; render(); };
+  // click a category in the legend to toggle highlighting it (independent per chart)
+  const errPick = (k) => { state.errEmph = state.errEmph === k ? null : k; render(); };
   const slowPick = (k) => { state.slowEmph = state.slowEmph === k ? null : k; render(); };
 
   function panel(title, markup, legendItems, emph, withToggle, onPick) {
+    const chart = svgBox(markup);
+    chart.className = "chart-box" + (onPick ? " interactive" : "");
+    // clicking a colored bar/line segment toggles emphasis on that series — same as clicking its legend
+    if (onPick) chart.addEventListener("click", (e) => {
+      const seg = e.target.closest("[data-seg]");
+      if (seg) onPick(seg.getAttribute("data-seg"));
+    });
     return h("div", { class: "panel" },
       h("div", { class: "p-head" }, h("span", { class: "p-t" }, title), withToggle && h("span", { class: "p-toggle" }, toggle)),
-      svgBox(markup),
+      chart,
       legendItems && legendEl(legendItems, emph, onPick));
   }
 
   return h("div", { class: "card graphs" },
-    h("div", { class: "sub-head" }, h("span", { class: "t" }, "延迟报告"), h("span", { class: "hint" }, "p95 / p99 折线 · 慢请求按模型分色")),
-    panel(`${rangeLabel} · 延迟分位 p95 / p99（秒）`,
-      breakdownChart(latChartData(bk), LAT_SERIES, { type: "line", dark: dark(), graphW, minSlot, h: 190 }), LAT_SERIES, null, false),
+    h("div", { class: "sub-head" }, h("span", { class: "t" }, "Slow Stream"), h("span", { class: "hint" }, "按慢速模型分色 · 点击图例高亮")),
     panel(`${rangeLabel} · Slow Stream 按慢速模型分色`,
-      models.length ? breakdownChart(slowChartData(bk), models, { type: state.type, dark: dark(), emphasizeKey: state.slowEmph, graphW, minSlot, h: 220 })
+      models.length ? breakdownChart(slowChartData(bk), models, { type: state.type, dark: dark(), emphasizeKey: state.slowEmph, graphW, minSlot, h: 220, scrollKey: "slow" })
         : `<div class="empty-mini">本期无 Slow Stream</div>`,
       models.length ? models : null, state.slowEmph, models.length > 0, models.length ? slowPick : null),
     h("div", { class: "panel-sep" }),
-    h("div", { class: "sub-head" }, h("span", { class: "t" }, "错误报告"), h("span", { class: "hint" }, "按错误类型分色堆叠 · 点击卡片或图例高亮该类型")),
+    h("div", { class: "sub-head" }, h("span", { class: "t" }, "错误报告"), h("span", { class: "hint" }, "按错误类型分色堆叠 · 点击图例高亮该类型")),
     panel(`${rangeLabel} · 错误按类型分色堆叠`,
-      breakdownChart(errChartData(bk, eseries), eseries, { type: state.type, dark: dark(), emphasizeKey: errEmph, graphW, minSlot, h: 240 }),
-      eseries, errEmph, true, errPick));
+      breakdownChart(errChartData(bk, eseries), eseries, { type: state.type, dark: dark(), emphasizeKey: errEmph, graphW, minSlot, h: 240, scrollKey: "err" }),
+      eseries, errEmph, true, errPick),
+    h("div", { class: "panel-sep" }),
+    h("div", { class: "sub-head" }, h("span", { class: "t" }, "延迟分位"), h("span", { class: "hint" }, "p95 / p99 折线（秒）")),
+    panel(`${rangeLabel} · 延迟分位 p95 / p99（秒）`,
+      breakdownChart(latChartData(bk), LAT_SERIES, { type: "line", dark: dark(), graphW, minSlot, h: 190, scrollKey: "lat" }), LAT_SERIES, null, false));
 }
 
 function emptyState() {
@@ -385,7 +425,7 @@ function renderTopbar() {
   [
     h("span", { class: "title" }, "InkPal Monitor"),
     h("span", { class: "spacer" }),
-    latest && h("span", { class: "last" }, "Last run " + latest.id.replace("T", " ").replace(/(\d{2})(\d{2})$/, "$1:$2")),
+    latest && h("span", { class: "last" }, "Last run " + stampOf(latest)),
   ].filter(Boolean).forEach((el) => tb.append(el));
 }
 

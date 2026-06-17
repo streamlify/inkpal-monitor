@@ -41,6 +41,7 @@ function chartTheme(dark) {
 }
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const escAttr = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
 function niceTicks(max, n = 4) {
   if (max <= 0) return [0, 1];
@@ -60,7 +61,7 @@ function niceTicks(max, n = 4) {
 // data: [{label, segs:{seriesKey: value}}]; series: [{key,name,color}]
 // type "bar" → stacked bars; "line" → one line per series (percentiles).
 function breakdownChart(data, series, opts) {
-  const { type = "bar", dark = false, emphasizeKey = null, graphW = 800, h = 240, minSlot = 0 } = opts || {};
+  const { type = "bar", dark = false, emphasizeKey = null, graphW = 800, h = 240, minSlot = 0, scrollKey = "" } = opts || {};
   const t = chartTheme(dark);
   const axisW = 42, padT = 14, padB = 30, ih = h - padT - padB;
   const totals = data.map((d) => series.reduce((a, s) => a + (d.segs[s.key] || 0), 0));
@@ -93,7 +94,7 @@ function breakdownChart(data, series, opts) {
         const y = padT + ih - acc - segH;
         acc += segH;
         const topCap = !series.slice(si + 1).some((ss) => (d.segs[ss.key] || 0) > 0);
-        plot += `<rect x="${(xc(i) - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(segH, 0).toFixed(1)}" rx="${topCap ? 3 : 0}" fill="${s.color}" opacity="${opOf(s.key)}"/>`;
+        plot += `<rect x="${(xc(i) - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(segH, 0).toFixed(1)}" rx="${topCap ? 3 : 0}" fill="${s.color}" opacity="${opOf(s.key)}" data-seg="${escAttr(s.key)}"/>`;
       });
     });
   } else {
@@ -106,13 +107,13 @@ function breakdownChart(data, series, opts) {
         dd += `${started ? "L" : "M"}${xc(i).toFixed(1)} ${yOf(v).toFixed(1)} `;
         started = true;
       });
-      plot += `<path d="${dd.trim()}" fill="none" stroke="${s.color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" opacity="${opOf(s.key)}"/>`;
+      plot += `<path d="${dd.trim()}" fill="none" stroke="${s.color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" opacity="${opOf(s.key)}" data-seg="${escAttr(s.key)}"/>`;
     });
   }
   data.forEach((d, i) => { if (i % labelEvery === 0) plot += `<text x="${xc(i).toFixed(1)}" y="${h - 9}" text-anchor="middle" font-size="9.5" fill="${t.axis}">${esc(d.label)}</text>`; });
   plot += `</svg>`;
 
-  return `<div style="display:flex">${axisSvg}<div style="overflow-x:auto;flex:1;padding-bottom:2px">${plot}</div></div>`;
+  return `<div style="display:flex">${axisSvg}<div class="plot-scroll" data-scrollkey="${scrollKey}" style="overflow-x:auto;flex:1;padding-bottom:2px">${plot}</div></div>`;
 }
 
 /* ------------------------------- sparkline ------------------------------- */
