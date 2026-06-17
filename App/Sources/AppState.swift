@@ -9,19 +9,13 @@ final class AppState {
     var attentionAcknowledged = false   // true once the user opened the menu for the current attention alert
     var summary = "No runs yet"
     var serverPort: UInt16? = nil
-    var revisionChoices: [Revision] = []   // populated by beginDeployWatch(), shown in the RevisionPicker window
-    var activeWatches: [ActiveWatch] = []  // active deploy watches, listed in the menu with a Cancel row each
 
-    @ObservationIgnored @AppStorage("fireHour") var fireHour = Defaults.fireHour
-    @ObservationIgnored @AppStorage("fireMinute") var fireMinute = Defaults.fireMinute
     @ObservationIgnored @AppStorage("serverRepoPath") var serverRepoPath = Defaults.serverRepoPath
 
     @ObservationIgnored private let gate = JobGate()
-    @ObservationIgnored private var analysisRunning = false   // true while a daily/manual analysis owns the menu bar
-    @ObservationIgnored private lazy var deployWatch = DeployWatch(
-        gate: gate, serverRepoPath: serverRepoPath, onStatus: { [weak self] st in self?.applyWatchStatus(st) })
     @ObservationIgnored private var server: APIServer?
     @ObservationIgnored private var timer: Timer?
+    // last scheduled/catchup run time — drives the hourly cadence and catch-up span
     @ObservationIgnored private var lastScheduledRun: Date? {
         get { UserDefaults.standard.object(forKey: "lastScheduledRun") as? Date }
         set { UserDefaults.standard.set(newValue, forKey: "lastScheduledRun") }
@@ -42,6 +36,7 @@ final class AppState {
     init() {
         Paths.ensureDirs()
         startServer()
+        // tick every minute; fires the hourly analysis once per clock hour (top of hour)
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
@@ -51,16 +46,12 @@ final class AppState {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             ProcessRegistry.shared.terminateAll()
         }
-        // touch the lazy deployWatch on launch when a persisted watch set exists — it resumes unfinished watches
-        // and cleans active-watches.json if every persisted watch was already complete
-        if !ActiveWatch.loadAll().isEmpty { activeWatches = deployWatch.active }
-        // only seed the summary when idle — don't clobber a resuming deploy checkpoint's .running (or a preflight .attention)
         Task { await preflight(); if phase == .idle { refreshSummary(); checkCatchUp() } }
     }
 
     private func startServer() {
         let webRoot = Self.resolveWebRoot()
-        let s = APIServer(webRoot: webRoot, runsDir: Paths.runsDir, watchDir: Paths.watchDir)
+        let s = APIServer(webRoot: webRoot, runsDir: Paths.runsDir)
         server = s
         serverPort = try? s.start()
     }
@@ -79,48 +70,21 @@ final class AppState {
         }
     }
 
-    func tick() {
-        if Scheduler.isDue(now: Date(), hour: fireHour, minute: fireMinute, lastScheduledRun: lastScheduledRun) {
-            run(hours: 24, trigger: "scheduled")
-        }
+    func tick() { runDueIfNeeded() }
+    // wake/launch also just re-checks what's due (catch-up vs a single hourly run)
+    func checkCatchUp() { runDueIfNeeded() }
+    // single decision point so the per-minute timer and the wake handler can't double-fire or lose a catch-up:
+    // ≥2 missed clock hours → one batched catch-up; exactly 1 (or never-run) → a normal hourly run.
+    private func runDueIfNeeded() {
+        let missed = Scheduler.missedHours(now: Date(), lastRun: lastScheduledRun)
+        if missed >= 2 { run(hours: min(missed, 24), trigger: "catchup") }
+        else if missed >= 1 || lastScheduledRun == nil { run(hours: 1, trigger: "scheduled") }
     }
-    func checkCatchUp() {
-        if Scheduler.shouldCatchUp(lastScheduledRun: lastScheduledRun, now: Date()) { run(hours: 24, trigger: "catchup") }
-    }
-    func runNow(hours: Int) { run(hours: hours, trigger: "manual") }
+    func runNow() { run(hours: 1, trigger: "manual") }
     // open a visible Terminal running the analysis live (decoupled from the headless gate; skill writes the RunRecord)
-    func analyzeInTerminal(hours: Int) { TerminalLauncher.analyze(hours: hours, repoPath: serverRepoPath) }
+    func analyzeInTerminal() { TerminalLauncher.analyze(hours: 1, repoPath: serverRepoPath) }
     var dashboardURL: URL? { serverPort.map { URL(string: "http://127.0.0.1:\($0)/")! } }
     func openDashboard() { if let u = dashboardURL { NSWorkspace.shared.open(u) } }
-
-    /// Fetch the latest revisions to choose from. Caller opens the RevisionPicker window if the list is non-empty.
-    func beginDeployWatch() async {
-        revisionChoices = await Revisions.fetch(
-            runner: ProcessCommandRunner(extraEnv: ProcessCommandRunner.gcloudEnv, registry: .shared), limit: 5)
-        if revisionChoices.isEmpty { summary = "No revisions found — check gcloud auth" }
-    }
-    func confirmDeployWatch(_ rev: Revision) {
-        deployWatch.start(revision: rev.name, deployedAt: rev.deployedAt ?? Date(), offsets: parsedOffsets())
-    }
-    func cancelDeployWatch(_ id: String) { deployWatch.cancel(id: id); activeWatches = deployWatch.active }
-    func refreshActiveWatches() { activeWatches = deployWatch.active }
-    private func applyWatchStatus(_ st: DeployWatch.Status) {
-        activeWatches = deployWatch.active
-        // while a daily/manual analysis owns the menu bar, the gate prevents any checkpoint from running — so the only
-        // deploy statuses that could arrive are idle/cleared; don't let them flip "Analyzing…" to a false idle.
-        if analysisRunning { return }
-        switch st {
-        case .running(let m): phase = .running; summary = m
-        case .attention(let m): phase = .attention; attentionAcknowledged = false; summary = "⚠️ " + m
-        case .idle(let m): phase = .idle; summary = m
-        case .cleared: refreshSummary()   // no active watches → revert the menu bar to the latest analysis summary
-        }
-    }
-    private func parsedOffsets() -> [Int] {
-        let raw = UserDefaults.standard.string(forKey: "checkpointOffsets") ?? ""
-        let parsed = raw.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }.filter { $0 > 0 }
-        return parsed.isEmpty ? Defaults.checkpointOffsetsMinutes : parsed.sorted()
-    }
 
     private func run(hours: Int, trigger: String) {
         guard phase != .running else {
@@ -129,15 +93,19 @@ final class AppState {
         }
         Task {
             guard await gate.tryAcquire() else { if trigger == "manual" { summary = "Busy — please wait…" }; return }
-            analysisRunning = true
-            defer { analysisRunning = false; Task { await gate.release() } }
-            phase = .running; summary = "Analyzing… (\(hours)h window)"
-            let before = RunStore.latestRunSummary(dir: Paths.runsDir)?.id
+            defer { Task { await gate.release() } }
+            // watermark = the current hour's start at DISPATCH, so a run that finishes after a new hour
+            // boundary doesn't mark that next (unanalyzed) hour as covered. [oldWatermark, coverTo) ==
+            // exactly the completed clock hours this run analyzes.
+            let coverTo = Scheduler.hourStart(Date())
+            let started = Date()
+            phase = .running
+            summary = trigger == "catchup" ? "Catching up… (\(hours)h)" : "Analyzing… (\(hours)h window)"
             let job = ClaudeJob(runner: ProcessCommandRunner(extraEnv: ProcessCommandRunner.gcloudEnv, registry: .shared), serverRepoPath: serverRepoPath)
             let o = await job.runAnalysis(windowHours: hours, trigger: trigger)
-            if trigger != "manual" { lastScheduledRun = Date() }
-            let after = RunStore.latestRunSummary(dir: Paths.runsDir)?.id
-            let wrote = after != nil && after != before
+            if trigger != "manual" { lastScheduledRun = coverTo }
+            // success = claude ok AND a RunRecord was actually written this run (by mtime, not filename order)
+            let wrote = RunStore.hasFreshRecord(dir: Paths.runsDir, since: started)
             refreshSummary(jobOK: o.ok && wrote)
         }
     }

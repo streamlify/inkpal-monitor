@@ -14,9 +14,6 @@ struct MonitorApp: App {
             // on a label Image does not reliably size the status item.
             Image(nsImage: Self.statusIcon(state.iconName))
         }
-        // Standalone window for revision selection — a menu-bar menu can't present a sheet.
-        WindowGroup(id: "revPicker") { RevisionPicker(state: state) }
-            .windowResizability(.contentSize)
         Settings { SettingsView() }
     }
 

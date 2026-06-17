@@ -6,10 +6,7 @@ public enum Paths {
             .appendingPathComponent("InkPalMonitor", isDirectory: true)
     }
     public static var runsDir: URL { dataDir.appendingPathComponent("runs", isDirectory: true) }
-    public static var watchDir: URL { dataDir.appendingPathComponent("watch-sessions", isDirectory: true) }
     public static func ensureDirs() {
-        for d in [runsDir, watchDir] {
-            try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
-        }
+        try? FileManager.default.createDirectory(at: runsDir, withIntermediateDirectories: true)
     }
 }

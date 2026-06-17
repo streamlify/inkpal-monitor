@@ -4,27 +4,15 @@ final class SchedulerTests: XCTestCase {
     func d(_ s: String) -> Date {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm"; f.timeZone = .current; return f.date(from: s)!
     }
-    func testNextFire() {
-        XCTAssertEqual(Scheduler.nextFire(after: d("2026-06-13 09:00"), hour: 12, minute: 3), d("2026-06-13 12:03"))
-        XCTAssertEqual(Scheduler.nextFire(after: d("2026-06-13 13:00"), hour: 12, minute: 3), d("2026-06-14 12:03"))
+    func testHourStart() {
+        XCTAssertEqual(Scheduler.hourStart(d("2026-06-16 14:37")), d("2026-06-16 14:00"))
+        XCTAssertEqual(Scheduler.hourStart(d("2026-06-16 14:00")), d("2026-06-16 14:00"))
     }
-    func testIsDue() {
-        XCTAssertTrue(Scheduler.isDue(now: d("2026-06-13 12:10"), hour: 12, minute: 3, lastScheduledRun: d("2026-06-12 12:03")))
-        XCTAssertFalse(Scheduler.isDue(now: d("2026-06-13 12:10"), hour: 12, minute: 3, lastScheduledRun: d("2026-06-13 12:04")))
-        XCTAssertFalse(Scheduler.isDue(now: d("2026-06-13 11:00"), hour: 12, minute: 3, lastScheduledRun: d("2026-06-12 12:03")))
-    }
-    func testCatchUp() {
-        let now = d("2026-06-13 15:00")
-        XCTAssertTrue(Scheduler.shouldCatchUp(lastScheduledRun: nil, now: now))
-        XCTAssertTrue(Scheduler.shouldCatchUp(lastScheduledRun: now.addingTimeInterval(-25*3600), now: now))
-        XCTAssertFalse(Scheduler.shouldCatchUp(lastScheduledRun: now.addingTimeInterval(-23*3600), now: now))
-    }
-    func testDueCheckpoints() {
-        let dep = d("2026-06-13 12:00")
-        XCTAssertEqual(Scheduler.dueCheckpoints(deployedAt: dep, now: d("2026-06-13 12:35"),
-            offsetsMinutes: [5,10,30,60,240], fired: []), [5,10,30])
-        XCTAssertEqual(Scheduler.dueCheckpoints(deployedAt: dep, now: d("2026-06-13 12:35"),
-            offsetsMinutes: [5,10,30,60,240], fired: [5,10]), [30])
-        XCTAssertTrue(Scheduler.allFired(offsetsMinutes: [5,10], fired: [5,10]))
+    func testMissedHours() {
+        XCTAssertEqual(Scheduler.missedHours(now: d("2026-06-16 14:05"), lastRun: nil), 0)                       // never run → caller fires first run
+        XCTAssertEqual(Scheduler.missedHours(now: d("2026-06-16 14:40"), lastRun: d("2026-06-16 14:05")), 0)     // same clock hour
+        XCTAssertEqual(Scheduler.missedHours(now: d("2026-06-16 15:05"), lastRun: d("2026-06-16 14:50")), 1)     // one boundary
+        XCTAssertEqual(Scheduler.missedHours(now: d("2026-06-16 16:01"), lastRun: d("2026-06-16 14:10")), 2)     // crossed 15:00 & 16:00 (<2h elapsed)
+        XCTAssertEqual(Scheduler.missedHours(now: d("2026-06-16 18:40"), lastRun: d("2026-06-16 15:10")), 3)
     }
 }

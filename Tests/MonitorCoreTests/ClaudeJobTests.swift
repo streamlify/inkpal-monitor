@@ -35,19 +35,23 @@ final class ClaudeJobTests: XCTestCase {
         XCTAssertFalse(outcome.ok)
     }
 
-    func testDeployWatchPromptCarriesContext() async {
+    func testCatchUpPromptSplitsByHour() async {
         let mock = MockCommandRunner(stdout: envelope("ok"))
         let job = ClaudeJob(runner: mock, serverRepoPath: "/r")
-        _ = await job.runDeployWatch(revision: "inkpal-oct20-00427-x7q",
-            deployedAt: Date(timeIntervalSince1970: 1_781_000_000), offsetLabel: "+30m",
-            isFirst: false, isFinal: true, scheduleLabels: ["+5m", "+10m", "+30m"],
-            sessionFile: "/data/watch-sessions/abc.json")
+        _ = await job.runAnalysis(windowHours: 3, trigger: "catchup")
         let stdin = mock.calls[0].stdin!
-        XCTAssertTrue(stdin.contains("inkpal-oct20-00427-x7q"))
-        XCTAssertTrue(stdin.contains("+30m"))
-        XCTAssertTrue(stdin.contains("deploy-watch"))
-        XCTAssertTrue(stdin.contains("最后一个检查点"))
-        XCTAssertTrue(stdin.contains("+5m"))
+        XCTAssertTrue(stdin.contains("3"))
+        XCTAssertTrue(stdin.contains("补抓"))
+        XCTAssertTrue(stdin.contains("完整自然小时"))
+    }
+
+    func testScheduledPromptIsHourly() async {
+        let mock = MockCommandRunner(stdout: envelope("ok"))
+        let job = ClaudeJob(runner: mock, serverRepoPath: "/r")
+        _ = await job.runAnalysis(windowHours: 1, trigger: "scheduled")
+        let stdin = mock.calls[0].stdin!
+        XCTAssertTrue(stdin.contains("不写 Obsidian"))
+        XCTAssertTrue(stdin.contains("Slow Stream"))
     }
 
     func testJobGateSerializes() async {

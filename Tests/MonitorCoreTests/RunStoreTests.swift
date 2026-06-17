@@ -36,4 +36,24 @@ final class RunStoreTests: XCTestCase {
         XCTAssertEqual(s.id, "2026-06-13T1118"); XCTAssertEqual(s.status, "attention")
         XCTAssertEqual(s.windowHours, 1); XCTAssertEqual(s.attentionCount, 2)
     }
+    // a same-hour manual file (later filename) must NOT out-rank a fresh hourly write with later coverage
+    func testLatestByCoverageNotFilename() {
+        let d = tmp()
+        write(d, "2026-06-16T2045.json", #"{"id":"2026-06-16T2045","status":"ok","window":{"hours":1,"endUTC":"2026-06-16T20:45:00Z"},"attentionItems":[]}"#)
+        write(d, "2026-06-16T2000.json", #"{"id":"2026-06-16T2000","status":"attention","window":{"hours":1,"endUTC":"2026-06-16T21:00:00Z"},"attentionItems":["a"]}"#)
+        let s = RunStore.latestRunSummary(dir: d)!
+        XCTAssertEqual(s.id, "2026-06-16T2000")   // later endUTC wins despite earlier filename
+        XCTAssertEqual(s.status, "attention"); XCTAssertEqual(s.attentionCount, 1)
+    }
+    func testHasFreshRecord() {
+        let d = tmp()
+        let before = Date()
+        write(d, "2026-06-16T2000.json", #"{"id":"2026-06-16T2000"}"#)
+        XCTAssertTrue(RunStore.hasFreshRecord(dir: d, since: before))
+        XCTAssertFalse(RunStore.hasFreshRecord(dir: d, since: Date().addingTimeInterval(3600)))
+        // a fresh-but-corrupt write must not count as success (dashboard would skip it)
+        let d2 = tmp(); let t = Date()
+        write(d2, "bad.json", "{not json")
+        XCTAssertFalse(RunStore.hasFreshRecord(dir: d2, since: t))
+    }
 }

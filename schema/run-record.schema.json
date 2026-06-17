@@ -52,6 +52,19 @@
             "durationS": { "type": "number" }
           }
         },
+        "slowLanes": {
+          "type": ["array", "null"],
+          "description": "Per-model Slow Stream breakdown for the window — drives the stacked slow-by-model chart. Sum of counts == slowStreamCount.",
+          "items": {
+            "type": "object",
+            "required": ["model", "count"],
+            "properties": {
+              "model": { "type": "string" },
+              "provider": { "type": "string" },
+              "count": { "type": "integer" }
+            }
+          }
+        },
         "reading": { "type": "string" }
       }
     },

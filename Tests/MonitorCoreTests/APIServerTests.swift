@@ -2,13 +2,13 @@ import XCTest
 import Network
 @testable import MonitorCore
 final class APIServerTests: XCTestCase {
-    func makeDirs() -> (web: URL, runs: URL, watch: URL) {
+    func makeDirs() -> (web: URL, runs: URL) {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("srv-\(UUID().uuidString)")
-        let web = base.appendingPathComponent("web"), runs = base.appendingPathComponent("runs"), watch = base.appendingPathComponent("watch")
-        for d in [web, runs, watch] { try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+        let web = base.appendingPathComponent("web"), runs = base.appendingPathComponent("runs")
+        for d in [web, runs] { try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
         try! "<h1>dash</h1>".write(to: web.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
         try! #"{"id":"r1"}"#.write(to: runs.appendingPathComponent("2026-06-13T1118.json"), atomically: true, encoding: .utf8)
-        return (web, runs, watch)
+        return (web, runs)
     }
     func get(_ port: UInt16, _ path: String) async throws -> (Int, String) {
         let (d, resp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)\(path)")!)
@@ -16,20 +16,18 @@ final class APIServerTests: XCTestCase {
     }
     func testServesStaticAndApi() async throws {
         let dirs = makeDirs()
-        let server = APIServer(webRoot: dirs.web, runsDir: dirs.runs, watchDir: dirs.watch)
+        let server = APIServer(webRoot: dirs.web, runsDir: dirs.runs)
         let port = try server.start(); defer { server.stop() }
         var (code, body) = try await get(port, "/")
         XCTAssertEqual(code, 200); XCTAssertTrue(body.contains("dash"))
         (code, body) = try await get(port, "/api/runs.json")
         XCTAssertEqual(code, 200); XCTAssertTrue(body.contains("\"r1\""))
-        (code, body) = try await get(port, "/api/watch-sessions.json")
-        XCTAssertEqual(code, 200); XCTAssertEqual(body, "[]")
         (code, _) = try await get(port, "/nope.js")
         XCTAssertEqual(code, 404)
     }
     func testFragmentedRequestHeader() async throws {
         let dirs = makeDirs()
-        let server = APIServer(webRoot: dirs.web, runsDir: dirs.runs, watchDir: dirs.watch)
+        let server = APIServer(webRoot: dirs.web, runsDir: dirs.runs)
         let port = try server.start(); defer { server.stop() }
         let conn = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
         conn.start(queue: .global())

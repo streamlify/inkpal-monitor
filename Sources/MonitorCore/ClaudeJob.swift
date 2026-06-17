@@ -19,34 +19,31 @@ public struct ClaudeJob: Sendable {
                        "--allowedTools", "Bash", "Read", "Write", "Edit"]
 
     /// The analysis prompt — shared by the headless run and the Terminal-visible run (TerminalLauncher).
+    /// Scope is the hourly monitoring set: error classification + Slow Stream (with per-model slowLanes)
+    /// + latency p95/p99. GA4/fixers are null. `trigger` selects the per-mode rules in SKILL.md.
     public static func analysisPrompt(windowHours: Int, trigger: String) -> String {
+        let common = """
+        运行 inkpal-error-analysis skill 分析最近 \(windowHours) 小时的生产日志（trigger=\(trigger)）：\
+        按 SKILL.md 的定时范围做 error 分类 + Slow Stream（含 slowLanes 按模型分桶）+ 延迟分位 p95/p99，\
+        GA4 与 fixers 置 null。务必按「结构化输出」节把结果写入 \
+        ~/Library/Application Support/InkPalMonitor/runs/<id>.json。gcloud/bq 按 SKILL.md 的 NO_PROXY 约定调用。
         """
-        运行 inkpal-error-analysis skill：分析最近 \(windowHours) 小时（trigger=\(trigger)），\
-        照常做分类/延迟/fixer/GA4 分析，并务必按 SKILL.md「结构化输出」节把结果写入 \
-        ~/Library/Application Support/InkPalMonitor/runs/<id>.json（id=本地时间戳 YYYY-MM-DDTHHmm，精确到分钟）。\
-        gcloud/bq 按 SKILL.md 的 NO_PROXY 约定调用。
-        """
+        // id 约定（全系统一致）：id = 被分析自然小时的【起点】整点本地时间戳 YYYY-MM-DDTHH00，
+        // window.startUTC/endUTC = 该自然小时 [起点整点, 下一整点)。分析的是【已结束】的完整自然小时。
+        switch trigger {
+        case "catchup":
+            return common + " 补抓模式：对最近 \(windowHours) 个**已结束的完整自然小时**，每个 [整点, 下一整点) 各写一份"
+                + " RunRecord（window.hours=1、startUTC/endUTC 为该小时边界、id 为该小时**起点**整点 YYYY-MM-DDTHH00），"
+                + "共 \(windowHours) 份，不写 Obsidian。"
+        case "scheduled":
+            return common + " 定时小时运行：分析【刚结束】的那个完整自然小时 [上一整点, 当前整点)，window.hours=1、"
+                + "startUTC/endUTC 为该小时边界、id 为该小时**起点**整点 YYYY-MM-DDTHH00，只写一份 RunRecord，不写 Obsidian。"
+        default:
+            return common + " 手动运行：window.hours=\(windowHours)、id=当前时间戳，写 RunRecord（trigger=manual）。"
+        }
     }
     public func runAnalysis(windowHours: Int, trigger: String, timeout: TimeInterval = Defaults.analysisTimeout) async -> ClaudeOutcome {
         return await runClaude(Self.analysisPrompt(windowHours: windowHours, trigger: trigger), timeout: timeout)
-    }
-
-    public func runDeployWatch(revision: String, deployedAt: Date, offsetLabel: String,
-                               isFirst: Bool, isFinal: Bool, scheduleLabels: [String],
-                               sessionFile: String, timeout: TimeInterval = Defaults.analysisTimeout) async -> ClaudeOutcome {
-        let dep = ISO8601DateFormatter().string(from: deployedAt)
-        let firstNote = isFirst
-            ? "这是起始检查点：先用只读 git log/show 读该 revision 的发布日志与 diff，产出 deployContext+watchFocus，并新建含 status=watching、revision、deployedAt、schedule=\(scheduleLabels)、startedAt 的 WatchSession 骨架。"
-            : "WatchSession 文件已存在，读出后追加本检查点。"
-        let finalNote = isFinal ? "这是最后一个检查点：追加本检查点后再写 finalVerdict（对照本次改动判断部署是否健康），并按 finalVerdict 把顶层 status 置为 ended（健康）或 attention（有命中）。" : ""
-        let prompt = """
-        运行 inkpal-error-analysis 的 deploy-watch 模式：观察对象 revision=\(revision)，\
-        部署时刻 deployedAt=\(dep)，当前检查点 offset=\(offsetLabel)，完整检查点计划=\(scheduleLabels)。\
-        分析从部署时刻到现在该 revision 的日志，对照基线与 watchFocus，把本检查点结果追加进 WatchSession 文件：\(sessionFile)。\
-        \(firstNote)\(finalNote)\
-        严格按 SKILL.md「deploy-watch 模式」节与 spec §4 的 WatchSession schema（字段名/枚举不得自创）。
-        """
-        return await runClaude(prompt, timeout: timeout)
     }
 
     private func runClaude(_ prompt: String, timeout: TimeInterval) async -> ClaudeOutcome {

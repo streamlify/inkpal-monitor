@@ -1,6 +1,8 @@
-// app.js — Super Monitor dashboard logic. Loads RunRecord / WatchSession JSON
-// from the tool's local server (falls back to in-memory sample data for dev),
-// maps to chart shapes, renders the Trends + Deploy Watch views. No framework.
+// app.js — Super Monitor dashboard: the S4 "merged report" (定时分析报告).
+// One hourly RunRecord = one hour = one data point; the charts plot the last N
+// hourly reports as "one bar/point per hour". Loads RunRecord JSON from the
+// tool's local server (falls back to in-memory hourly sample data for dev).
+// Scope: Slow Stream + Error + latency p95/p99. No framework.
 
 /* ------------------------------- DOM helper ------------------------------ */
 function h(tag, attrs, ...kids) {
@@ -14,12 +16,13 @@ function h(tag, attrs, ...kids) {
   kids.flat().forEach((c) => { if (c != null && c !== false) e.append(c.nodeType ? c : document.createTextNode(c)); });
   return e;
 }
-const fmt2 = (n) => (n == null ? "—" : (Math.round(n * 10) / 10));
+const fmt = (n) => (n == null ? "—" : Math.round(n * 10) / 10);
+function svgBox(markup) { const d = h("div"); d.innerHTML = markup; return d; }
 
 /* ------------------------------- app state ------------------------------- */
-const state = { view: "trend", range: 30, runs: [], watch: [], source: "sample", sel: 0 };
+const state = { range: "1D", type: "bar", sel: null, slowEmph: null, runs: [], source: "sample" };
 
-/* ===================== seeded sample data (dev fallback) ================== */
+/* ===================== seeded hourly sample data (dev) =================== */
 function mulberry32(a) {
   return function () {
     a |= 0; a = (a + 0x6d2b79f5) | 0;
@@ -28,85 +31,67 @@ function mulberry32(a) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-function skewed(rng, base, spikeMax, p) { return rng() < p ? Math.round(base + rng() * (spikeMax - base)) : Math.round(rng() * base); }
-
+const skewed = (rng, base, spikeMax, p) => (rng() < p ? Math.round(base + rng() * (spikeMax - base)) : Math.round(rng() * base));
+function fmtId(d) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}T${p(d.getUTCHours())}${p(d.getUTCMinutes())}`;
+}
+const SAMPLE_MODELS = [
+  { model: "glm-4.6", provider: "novita" },
+  { model: "kimi-k2", provider: "DigitalOcean" },
+  { model: "deepseek-v3", provider: "friendli" },
+  { model: "V4 Flash", provider: "novita" },
+];
 function sampleRuns() {
-  const rng = mulberry32(20260613);
-  const out = [];
-  const end = Date.UTC(2026, 5, 13);
-  const names = ["变体 D（转义终结符）", "Provider 硬截断", "Curly quote 终结符", "Content filter",
+  const rng = mulberry32(20260616);
+  const base = Date.UTC(2026, 5, 16, 14, 0, 0);          // 2026-06-16 14:00 UTC
+  const catNames = ["变体 D（转义终结符）", "Provider 硬截断", "Curly quote 终结符", "Content filter",
     "空响应（retry 兜住）", "良性短回复", "story 错键（reply+newSummary）"];
-  const bases = [[8, 22, .12], [4, 14, .10], [2, 5, .05], [6, 11, .15], [10, 24, .10], [12, 20, .20], [3, 9, .06]];
-  const trends = ["flat", "flat", "flat", "flat", "flat", "down", "up"];
-  for (let i = 29; i >= 0; i--) {
-    const d = new Date(end - i * 86400000);
-    const idx = 29 - i;
-    const ds = d.toISOString().slice(0, 10);
-    const partial = idx === 9;
-    const cats = names.map((nm, k) => {
+  const bases = [[2, 5, .15], [1, 4, .12], [0, 2, .05], [1, 3, .12], [2, 6, .12], [2, 5, .2], [0, 2, .06]];
+  const trends = ["flat", "up", "flat", "flat", "down", "flat", "new"];
+  const out = [];
+  for (let i = 71; i >= 0; i--) {
+    const end = new Date(base - i * 3600000);              // the analyzed clock hour is [start, end)
+    const start = new Date(end - 3600000);
+    const d = end;
+    const id = fmtId(start);                               // id = the analyzed hour's START integer-hour
+    const burst = rng() < 0.14;                            // a provider hiccup hour: several lanes slow
+    const cats = catNames.map((nm, k) => {
       const c = skewed(rng, bases[k][0], bases[k][1], bases[k][2]);
-      return { name: nm, count: c, ratePerHour: +(c / 24).toFixed(2), trend: trends[k],
-        userImpact: "见 skill 分类规则", verdict: k === 1 || k === 6 ? "needs_attention" : "stable_acceptable" };
+      return { name: nm, count: c, ratePerHour: c, trend: trends[k],
+        userImpact: "见 skill 分类规则", verdict: (k === 1 || k === 6) && c > 0 ? "needs_attention" : "stable_acceptable" };
     });
-    const slow = skewed(rng, 5, 18, .10);
+    const slowLanes = [];
+    if (burst) {
+      SAMPLE_MODELS.forEach((m, mi) => { if (rng() < 0.7 - mi * 0.12) slowLanes.push({ ...m, count: 1 + Math.floor(rng() * 2) }); });
+    } else if (rng() < 0.18) {
+      const m = SAMPLE_MODELS[Math.floor(rng() * SAMPLE_MODELS.length)];
+      slowLanes.push({ ...m, count: 1 });
+    }
+    const slow = slowLanes.reduce((a, l) => a + l.count, 0);
+    const slowest = slowLanes.slice().sort((a, b) => b.count - a.count)[0];
+    const totalErr = cats.reduce((a, c) => a + c.count, 0);
+    const attn = cats.filter((c) => c.verdict === "needs_attention" && c.count > 0).map((c) => c.name);
     out.push({
-      id: ds + "T1203", schemaVersion: 1, startedAt: ds + "T02:03:00Z",
-      window: { startUTC: ds + "T02:03:00Z", endUTC: ds + "T02:03:00Z", hours: 24 },
-      trigger: idx % 7 === 5 ? "catchup" : "scheduled",
-      revision: "inkpal-oct20-00" + (400 + idx) + "-x" + idx,
-      status: partial ? "partial" : "ok",
+      id, schemaVersion: 1, startedAt: end.toISOString(),
+      window: { startUTC: start.toISOString(), endUTC: end.toISOString(), hours: 1 },
+      trigger: "scheduled", revision: "inkpal-oct20-00981-wil",
+      status: attn.length ? "attention" : "ok",
       errorCategories: cats,
-      attentionItems: [],
-      latency: { p50s: 5 + rng() * 3, p95s: 20 + rng() * 50 + (rng() < .1 ? 30 : 0),
-        p99s: 50 + rng() * 50 + (rng() < .12 ? 70 : 0), slowStreamCount: slow,
-        slowestLane: slow ? { model: "glm-4.6", provider: "novita", tps: +(0.8 + rng()).toFixed(1), durationS: 120 + Math.round(rng() * 50) } : null,
-        reading: "p95 偏高但 Slow Stream 少 → 长内容生成，非性能问题" },
-      fixers: { unescapedFired: skewed(rng, 14, 30, .1), curlyFired: skewed(rng, 5, 12, .08), passthrough: skewed(rng, 40, 70, .05) },
-      ga4: partial ? null : {
-        exceptions: { exception_story_parse: { incomplete: skewed(rng, 14, 28, .12), empty: skewed(rng, 2, 6, .1) },
-          exception_summarization: { "": skewed(rng, 4, 9, .05) }, exception_rc_fetch: { "": skewed(rng, 6, 14, .08) } },
-        firstCharBuckets: { "2s": 340 + Math.round(rng() * 40), "2_5s": 380 + Math.round(rng() * 40), "5_10s": 160 + Math.round(rng() * 50), "10_20s": 60 + Math.round(rng() * 30) },
-        tokenByTier: { Mini: 0, Tool: 120, Pro: 500, Pro_Deep: 80, Pro_Max: 0, Ultra: 0 }, creditConsume: 120, creditUsed: 80 },
-      comparisonNote: "总量较上期" + (idx % 2 ? "↓" : "持平") + "，fixer 触发计数持平。",
+      attentionItems: attn.length ? [`${attn[0]} 本小时 ${cats.find((c) => c.name === attn[0]).count} 起`] : [],
+      latency: {
+        p50s: 4 + rng() * 3, p95s: 22 + rng() * 28 + (rng() < .1 ? 30 : 0),
+        p99s: 50 + rng() * 40 + (rng() < .12 ? 60 : 0),
+        slowStreamCount: slow,
+        slowestLane: slowest ? { model: slowest.model, provider: slowest.provider, tps: +(0.8 + rng() * 1.5).toFixed(1), durationS: 90 + Math.round(rng() * 70) } : null,
+        slowLanes: slowLanes,
+        reading: slow ? "Slow Stream 集中在个别 lane" : "p95 偏高但 Slow Stream 少 = 长内容非性能问题",
+      },
+      fixers: null, ga4: null,
+      comparisonNote: "与上一小时" + (i % 2 ? "持平" : "略降"),
     });
   }
   return out;
-}
-
-function sampleWatch() {
-  return [{
-    id: "2026-06-13T1148-inkpal-00427", schemaVersion: 1,
-    revision: "inkpal-oct20-00427-x7q", deployedAt: "2026-06-13T01:48:00Z", startedAt: "2026-06-13T01:49:00Z",
-    status: "attention",
-    deployContext: { gitHash: "1dcf1fd", commitTitle: "StreamParser 转义终结符兜底",
-      summary: "本次只动了 StreamParser 转义处理，未碰 story schema。" },
-    watchFocus: [
-      { text: "diff 改了转义处理 → 盯 变体 D / Curly quote 是否回升", status: "flagged" },
-      { text: "新增 deepseek-v3 lane → 盯该 lane 硬截断率与 TPS", status: "ok" },
-      { text: "story schema 未变 → story 错键应保持基线", status: "ok" },
-    ],
-    schedule: ["+5m", "+10m", "+30m", "+1h", "+4h"],
-    checkpoints: [
-      { offset: "+5m", at: "2026-06-13T01:54:00Z", categories: [], focusHit: false, newSignature: false, verdict: "ok", note: "无新错误，3 项关注均未触发。" },
-      { offset: "+10m", at: "2026-06-13T01:59:00Z", categories: [{ name: "变体 D（转义终结符）", count: 1 }], focusHit: false, newSignature: false, verdict: "ok", note: "1 起变体 D（V4 Flash），量级正常，retry 兜住。" },
-      { offset: "+30m", at: "2026-06-13T02:19:00Z", categories: [{ name: "变体 D（转义终结符）", count: 2 }], focusHit: true, newSignature: false, verdict: "needs_attention", note: "命中关注项 #1：变体 D 累计 3 起 / 0.3·h，与本次改动相关，但仍低且 retry 兜住——留意，暂不回滚。" },
-      { offset: "+1h", at: "2026-06-13T02:49:00Z", categories: [{ name: "变体 D（转义终结符）", count: 0 }], focusHit: false, newSignature: false, verdict: "ok", note: "无新增，变体 D 趋于平稳。" },
-    ],
-    finalVerdict: null,
-  }, {
-    id: "2026-06-11T1630-inkpal-00426", schemaVersion: 1,
-    revision: "inkpal-oct20-00426-k2p", deployedAt: "2026-06-11T06:30:00Z", startedAt: "2026-06-11T06:31:00Z",
-    status: "ended",
-    deployContext: { gitHash: "909e493", commitTitle: "接入 deepseek-v3 lane", summary: "新增 deepseek-v3 provider lane。" },
-    watchFocus: [{ text: "新 lane → 盯硬截断率与 TPS", status: "ok" }],
-    schedule: ["+5m", "+10m", "+30m", "+1h", "+4h"],
-    checkpoints: [
-      { offset: "+5m", at: "2026-06-11T06:35:00Z", categories: [], focusHit: false, newSignature: false, verdict: "ok", note: "无新错误。" },
-      { offset: "+1h", at: "2026-06-11T07:30:00Z", categories: [{ name: "Provider 硬截断", count: 1 }], focusHit: false, newSignature: false, verdict: "ok", note: "1 起硬截断，TPS 正常。" },
-      { offset: "+4h", at: "2026-06-11T10:30:00Z", categories: [], focusHit: false, newSignature: false, verdict: "ok", note: "4h 平稳。" },
-    ],
-    finalVerdict: { overallStatus: "ok", text: "观察 4h · 5 检查点。新 lane 硬截断、TPS 均在基线内。结论：部署稳定。" },
-  }];
 }
 
 /* ------------------------------- data load ------------------------------- */
@@ -116,326 +101,291 @@ async function tryFetch(url) {
 }
 async function loadData() {
   const runs = await tryFetch("/api/runs.json");
-  const watch = await tryFetch("/api/watch-sessions.json");
-  if (runs) { state.runs = runs; state.watch = watch || []; state.source = "live"; }
-  else { state.runs = sampleRuns(); state.watch = sampleWatch(); state.source = "sample"; }
+  if (runs && runs.length) { state.runs = runs; state.source = "live"; }
+  else { state.runs = sampleRuns(); state.source = "sample"; }
 }
 
-/* ----------------------------- run → chart day --------------------------- */
-function mapRun(run) {
-  const errs = {};
-  (run.errorCategories || []).forEach((c) => { const k = catFor(c.name).key; errs[k] = (errs[k] || 0) + (c.count || 0); });
-  const totalErr = Object.values(errs).reduce((a, b) => a + b, 0);
-  const lat = run.latency || {};
-  let ga4fam = null;
-  if (run.ga4 && run.ga4.exceptions) { ga4fam = {}; for (const [ev, labels] of Object.entries(run.ga4.exceptions)) ga4fam[ev] = Object.values(labels).reduce((a, b) => a + b, 0); }
-  const fx = run.fixers || {};
-  return {
-    dateStr: (run.id || "").slice(0, 10), status: run.status === "partial" ? "partial" : "ok", totalErr, errs,
-    latency: { p50: lat.p50s || 0, p95: lat.p95s || 0, p99: lat.p99s || 0, slow: lat.slowStreamCount || 0 },
-    ga4fam, fixers: { unescaped: fx.unescapedFired || 0, curly: fx.curlyFired || 0, passthrough: fx.passthrough || 0 },
-    raw: run,
-  };
-}
-// Calendar-day series for trend charts. Daily (non-manual) runs only — a 1h
-// manual run's counts are not comparable with 24h reports and would fake a dip.
-// Calendar days with no daily run become status:"missing" (hatched, never zero).
-function buildCalendarDays(runs, rangeDays) {
-  const daily = new Map();
-  runs.filter((r) => r.trigger !== "manual").forEach((r) => {
-    const ds = (r.id || "").slice(0, 10);
-    const prev = daily.get(ds);
-    if (!prev || prev.id < r.id) daily.set(ds, r);
-  });
-  // anchor on the last day that has data (avoids flagging "today missing" before the daily run fires)
-  const anchor = [...daily.keys()].sort().pop()
-    || runs.map((r) => (r.id || "").slice(0, 10)).sort().pop();
-  if (!anchor) return [];
-  const end = new Date(anchor + "T00:00:00Z").getTime();
-  const out = [];
-  for (let i = rangeDays - 1; i >= 0; i--) {
-    const ds = new Date(end - i * 86400000).toISOString().slice(0, 10);
-    const run = daily.get(ds);
-    out.push(run ? mapRun(run)
-      : { dateStr: ds, status: "missing", totalErr: 0, errs: {}, latency: null, ga4fam: null, fixers: null });
-  }
-  return out;
-}
-
-// top GA4 families across runs → line series
-function ga4Series(days) {
-  const tot = {};
-  days.forEach((d) => { if (d.ga4fam) for (const [k, v] of Object.entries(d.ga4fam)) tot[k] = (tot[k] || 0) + v; });
-  const palette = ["#cf83c0", "#4f86e0", "#3fa9bd", "#c2a04f", "#8a78d6"];
-  return Object.entries(tot).sort((a, b) => b[1] - a[1]).slice(0, 4)
-    .map(([k], i) => ({ key: k, label: k.replace(/^exception_/, ""), color: palette[i % palette.length] }));
-}
-
-/* ------------------------------- rendering ------------------------------- */
+/* --------------------------- record helpers ------------------------------ */
 const dark = () => document.documentElement.getAttribute("data-theme") === "dark";
 const app = () => document.getElementById("app");
+const sortedRuns = () => state.runs.slice().sort((a, b) => (a.id < b.id ? -1 : 1));
+// the report consumes only hourly records (1 record = 1 hour = 1 point); 8h/24h manual or legacy
+// records would otherwise be plotted as a single hour and pollute the series + latest summary.
+const hourlyRuns = () => sortedRuns().filter((r) => ((r.window && r.window.hours) || 24) <= 1);
+const hourLabel = (id) => (id || "").slice(11, 13) + ":" + (id || "").slice(13, 15);
+const dateOf = (id) => (id || "").slice(0, 10);
+const trendWord = { up: "上升", down: "下降", flat: "持平", new: "新出现", gone: "消失", new_baseline: "基线" };
+const trendGlyph = { up: "↑", down: "↓", flat: "→", new: "✦", gone: "○", new_baseline: "·" };
 
+// known fixed category for a name, or null if it maps to none of the 7
+const knownCat = (name) => { const c = catFor(name); return c.key === "other" ? null : c; };
+// stable key for an error name: the known category key, else the raw name itself (so unmapped errors
+// keep their real identity instead of collapsing into a vague "其他")
+const errKey = (name) => { const c = knownCat(name); return c ? c.key : (name || "未分类"); };
+// per-record {errKey: count}
+function mapErrs(run) {
+  const errs = {};
+  (run.errorCategories || []).forEach((c) => { const k = errKey(c.name); errs[k] = (errs[k] || 0) + (c.count || 0); });
+  return errs;
+}
+const laneKey = (l) => l.model + (l.provider ? " / " + l.provider : "");
+
+// Buckets for charts. 1D → last 24 hourly records; 7D/30D → daily buckets (sum/max over the day).
+function buckets(range) {
+  const all = hourlyRuns();
+  if (range === "1D") return all.slice(-24).map((r) => ({ label: hourLabel(r.id), runs: [r], rep: r }));
+  const byDay = new Map();
+  all.forEach((r) => { const d = dateOf(r.id); (byDay.get(d) || byDay.set(d, []).get(d)).push(r); });
+  const days = [...byDay.keys()].sort();
+  const take = range === "7D" ? 7 : 30;
+  return days.slice(-take).map((d) => { const runs = byDay.get(d); return { label: d.slice(5), runs, rep: runs[runs.length - 1] }; });
+}
+
+// distinct slow-stream models across all runs → stable {key,name,color} series
+function modelSeries() {
+  const keys = [];
+  hourlyRuns().forEach((r) => ((r.latency && r.latency.slowLanes) || []).forEach((l) => { const k = laneKey(l); if (!keys.includes(k)) keys.push(k); }));
+  return keys.map((k, i) => ({ key: k, name: k, color: MODEL_PALETTE[i % MODEL_PALETTE.length] }));
+}
+// the error categories to show: the 7 fixed ones + a distinct named series for EACH unmapped category
+// the skill emitted (fallback/429, CB 降权, degenerate loop, …) — every error shows its real name,
+// nothing is hidden behind a vague "其他".
+function errSeriesActive() {
+  const extra = [], seen = {};
+  hourlyRuns().forEach((r) => (r.errorCategories || []).forEach((c) => {
+    if (knownCat(c.name)) return;
+    const key = c.name || "未分类";
+    if (!seen[key]) { seen[key] = true; extra.push({ key, name: key, color: EXTRA_PALETTE[extra.length % EXTRA_PALETTE.length] }); }
+  }));
+  return ERR_CATS.concat(extra);
+}
+
+function errChartData(bk, series) { return bk.map((b) => { const segs = {}; b.runs.forEach((r) => { const e = mapErrs(r); series.forEach((c) => segs[c.key] = (segs[c.key] || 0) + (e[c.key] || 0)); }); return { label: b.label, segs }; }); }
+function slowChartData(bk) { return bk.map((b) => { const segs = {}; b.runs.forEach((r) => ((r.latency && r.latency.slowLanes) || []).forEach((l) => { const k = laneKey(l); segs[k] = (segs[k] || 0) + (l.count || 0); })); return { label: b.label, segs }; }); }
+// missing percentiles stay null (a gap in the line) instead of collapsing to a misleading 0
+function latChartData(bk) {
+  return bk.map((b) => {
+    let p95 = null, p99 = null;
+    b.runs.forEach((r) => { const l = r.latency || {}; if (l.p95s != null) p95 = Math.max(p95 ?? 0, l.p95s); if (l.p99s != null) p99 = Math.max(p99 ?? 0, l.p99s); });
+    return { label: b.label, segs: { p95: p95 == null ? null : Math.round(p95), p99: p99 == null ? null : Math.round(p99) } };
+  });
+}
+
+const LAT_SERIES = [{ key: "p95", name: "p95", color: "#e8973a" }, { key: "p99", name: "p99", color: "#e0584c" }];
+
+/* ------------------------------ check models ----------------------------- */
+const SLOW_COLORS = { p95: "#e8973a", p99: "#e0584c", slow: "#8a78d6", tps: "#4f86e0" };
+// the per-hour sparkline series (always last-24 hourly, range-independent)
+function spark() { return hourlyRuns().slice(-24); }
+
+function buildChecks(latest) {
+  const sp = spark();
+  const lat = (latest && latest.latency) || {};
+  const errChecks = errSeriesActive().map((c) => {
+    // aggregate ALL latest categories mapping to this key (free-form names can collapse to one known key)
+    const matching = (latest.errorCategories || []).filter((x) => errKey(x.name) === c.key);
+    const count = matching.reduce((a, x) => a + (x.count || 0), 0);
+    const rate = matching.reduce((a, x) => a + (x.ratePerHour || 0), 0);
+    const trend = matching[0] ? matching[0].trend : "flat";
+    const verdict = count > 0 && matching.some((x) => x.verdict === "needs_attention") ? "needs_attention" : "stable";
+    const impact = matching[0] ? matching[0].userImpact : "—";
+    return {
+      group: "error", key: c.key, name: c.name, color: c.color, value: String(count), unit: "起",
+      rate: fmt(rate) + "/h", trend, verdict,
+      hourly: sp.map((r) => mapErrs(r)[c.key] || 0),
+      text: `本窗口 ${count} 起 · ${fmt(rate)}/h · 趋势${trendWord[trend] || trend}。用户影响：${impact}`,
+    };
+  });
+  const lane = lat.slowestLane;
+  const slowChecks = [
+    { group: "slow", key: "p95", name: "p95 延迟", sub: "秒", color: SLOW_COLORS.p95, value: fmt(lat.p95s), unit: "s",
+      rate: "p50 " + fmt(lat.p50s) + "s", trend: "flat", verdict: "stable",
+      hourly: sp.map((r) => Math.round((r.latency || {}).p95s || 0)),
+      text: `p95 ${fmt(lat.p95s)}s / p99 ${fmt(lat.p99s)}s。${lat.reading || "—"}` },
+    { group: "slow", key: "p99", name: "p99 延迟", sub: "秒", color: SLOW_COLORS.p99, value: fmt(lat.p99s), unit: "s",
+      rate: "尾部", trend: "flat", verdict: "stable",
+      hourly: sp.map((r) => Math.round((r.latency || {}).p99s || 0)),
+      text: `尾部延迟 p99 ${fmt(lat.p99s)}s。受最慢 lane 影响；${lat.reading || "无 timeout"}。` },
+    { group: "slow", key: "slow", name: "Slow Stream", sub: "TPS<15", color: SLOW_COLORS.slow, value: String(lat.slowStreamCount ?? 0), unit: "起",
+      rate: fmt((lat.slowStreamCount ?? 0)) + "/h", trend: "flat", verdict: "stable",
+      hourly: sp.map((r) => (r.latency || {}).slowStreamCount || 0),
+      text: `本窗口 Slow Stream ${lat.slowStreamCount ?? 0} 起。${lat.reading || "下方柱按慢速模型分色。"}` },
+    { group: "slow", key: "tps", name: "最慢 lane", sub: lane ? `${lane.model} / ${lane.provider}` : "—", color: SLOW_COLORS.tps,
+      value: lane && lane.tps != null ? String(lane.tps) : "—", unit: "TPS", rate: lane && lane.durationS ? lane.durationS + "s 最慢" : "—",
+      trend: "flat", verdict: lane && lane.tps != null && lane.tps < 2 ? "needs_attention" : "stable",
+      hourly: sp.map((r) => { const l = (r.latency || {}).slowestLane; return l && l.tps != null ? l.tps : 0; }),
+      text: lane ? `最慢 lane ${lane.model} / ${lane.provider} @ ${lane.tps} TPS${lane.durationS ? "，耗时 " + lane.durationS + "s" : ""}。${lat.reading || ""}` : "本窗口无 Slow Stream。" },
+  ];
+  return { slowChecks, errChecks };
+}
+
+/* ------------------------------- UI atoms -------------------------------- */
 function seg(options, value, onPick) {
   return h("div", { class: "seg" }, options.map((o) =>
     h("button", { class: o.v === value ? "on" : "", onclick: () => onPick(o.v) }, o.l)));
 }
+function checkMark(verdict) {
+  const ok = verdict === "stable";
+  const col = sem(ok ? "ok" : "attention", dark());
+  if (ok) return h("span", { class: "ck ok", style: `border-color:${col}`,
+    html: `<svg width="10" height="10" viewBox="0 0 16 16" fill="none"><path d="M3.5 8.5l3 3 6-7" stroke="${col}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>` });
+  return h("span", { class: "ck bad", style: `background:${col}` }, "!");
+}
+function checkCard(c, selected, onClick) {
+  const attn = c.verdict === "needs_attention";
+  return h("div", { class: "check" + (selected ? " on" : ""), style: selected ? `border-color:${c.color};box-shadow:0 0 0 1px ${c.color}` : "", onclick: onClick },
+    h("div", { class: "ch-top" }, checkMark(c.verdict), h("span", { class: "nm" }, c.name)),
+    h("div", { class: "ch-val" },
+      h("span", { class: "v mono" }, c.value), h("span", { class: "u" }, c.unit),
+      h("span", { class: "tr", style: attn ? `color:${sem(c.trend === "up" || c.trend === "new" ? "warn" : "ok", dark())}` : "" }, trendGlyph[c.trend] || "")),
+    h("div", { class: "ch-rate" }, c.rate),
+    svgBox(sparklineSVG(c.hourly, c.color, 158, 26)));
+}
+function legendEl(items, emph, onPick) {
+  return h("div", { class: "legend" }, items.map((s) => {
+    const on = !emph || emph === s.key;
+    return h("span", { class: (on ? "" : "dim") + (onPick ? " clickable" : ""), style: emph === s.key ? "font-weight:700" : "",
+      onclick: onPick ? () => onPick(s.key) : null },
+      h("span", { class: "dot", style: `background:${s.color}` }), s.name);
+  }));
+}
 
-function card(title, hint, pri, right, ...body) {
+/* ------------------------------- top render ------------------------------ */
+function render() {
+  const y = window.scrollY;   // full-DOM rebuild resets scroll; emphasis/toggle keeps the same height, so restore it
+  app().innerHTML = "";
+  const runs = hourlyRuns();
+  if (!runs.length) { app().append(emptyState()); return; }
+  const latest = runs[runs.length - 1];
+  const { slowChecks, errChecks } = buildChecks(latest);
+  if (!state.sel) {
+    const firstAttn = [...slowChecks, ...errChecks].find((c) => c.verdict === "needs_attention");
+    state.sel = firstAttn ? { group: firstAttn.group, key: firstAttn.key } : { group: "error", key: errChecks[0].key };
+  }
+  const selCheck = (state.sel.group === "slow" ? slowChecks : errChecks).find((c) => c.key === state.sel.key)
+    || errChecks[0];
+
+  app().append(
+    summaryStrip(latest, slowChecks, errChecks),
+    cardRow(slowChecks, errChecks, selCheck),
+    detailBlock(selCheck),
+    graphsBlock(selCheck));
+  window.scrollTo(0, y);
+}
+
+function summaryStrip(latest, slowChecks, errChecks) {
+  const errTotal = (latest.errorCategories || []).reduce((a, c) => a + (c.count || 0), 0);
+  const attnCount = (latest.attentionItems || []).length
+    || [...slowChecks, ...errChecks].filter((c) => c.verdict === "needs_attention").length;
+  const p95 = (latest.latency || {}).p95s;
+  const slow = (latest.latency || {}).slowStreamCount ?? 0;
+  const cells = [
+    { l: "状态", v: latest.status === "ok" ? "正常" : (latest.status === "attention" ? "需关注" : "部分"), tone: latest.status === "ok" ? "ok" : "attention" },
+    { l: "ERROR", v: errTotal },
+    { l: "p95 延迟", v: fmt(p95) + "s" },
+    { l: "Slow Stream", v: slow + " 起" },
+    { l: "需关注", v: attnCount + " 项", tone: attnCount ? "attention" : "ok" },
+  ];
+  return h("div", { class: "report-head" },
+    h("div", { class: "rh-title" },
+      h("div", {}, h("div", { class: "t" }, "定时分析报告"),
+        h("div", { class: "sub mono" }, latest.id.replace("T", " ").replace(/(\d{2})(\d{2})$/, "$1:$2") + " · " + ((latest.window && latest.window.hours) || 1) + "h 窗口 · " + (latest.trigger || "scheduled"))),
+      h("div", { class: "rh-right" },
+        state.source === "sample" && h("span", { class: "src-badge" }, "Sample data"),
+        seg([{ l: "1 Day", v: "1D" }, { l: "7 Day", v: "7D" }, { l: "30 Day", v: "30D" }], state.range, (v) => { state.range = v; render(); renderTopbar(); }),
+        h("button", { class: "icon-btn", title: "明暗切换", onclick: toggleTheme }, dark() ? "☀" : "☾"),
+        copyId(latest.id))),
+    h("div", { class: "summary" }, cells.map((c) =>
+      h("div", { class: "sm-cell" }, h("div", { class: "l" }, c.l),
+        h("div", { class: "v mono", style: c.tone ? `color:var(--${c.tone})` : "" }, String(c.v))))));
+}
+
+function copyId(id) {
+  return h("button", { class: "icon-btn", title: "复制 id（粘进 Claude Code 会话追问这份报告）",
+    onclick: (e) => {
+      navigator.clipboard.writeText(id).then(() => { const b = e.currentTarget; const o = b.textContent; b.textContent = "✓"; setTimeout(() => b.textContent = o, 1200); });
+    } }, "⧉");
+}
+
+function cardRow(slowChecks, errChecks, selCheck) {
+  const attnAll = [...slowChecks, ...errChecks].filter((c) => c.verdict === "needs_attention").length;
+  const row = h("div", { class: "check-row" });
+  slowChecks.forEach((c) => row.append(checkCard(c, selCheck === c, () => { state.sel = { group: "slow", key: c.key }; render(); })));
+  row.append(h("div", { class: "ch-divider" }));
+  errChecks.forEach((c) => row.append(checkCard(c, selCheck === c, () => { state.sel = { group: "error", key: c.key }; render(); })));
   return h("div", { class: "card" },
-    h("div", { class: "card-head" },
-      pri && h("span", { class: "pri mono" }, pri),
-      h("span", { class: "t" }, title),
-      hint && h("span", { class: "hint" }, hint),
-      right && h("span", { class: "right" }, right)),
-    ...body);
-}
-function legend(items) { // items: [{color,label,line}]
-  return h("div", { class: "legend" }, items.map((it) =>
-    h("span", {}, h("span", { class: it.line ? "line" : "dot", style: `background:${it.color}` }), it.label)));
-}
-function svgBox(markup) { const d = h("div"); d.innerHTML = markup; return d; }
-
-// dismissed "need attention" banners — keyed by run id, so a NEW attention run reappears (mirrors the menu-bar ack)
-const ATTN_KEY = "sm-dismissedAttn";
-function isAttnDismissed(id) {
-  try { return JSON.parse(localStorage.getItem(ATTN_KEY) || "[]").includes(id); } catch (e) { return false; }
-}
-function dismissAttn(id) {
-  try {
-    const arr = JSON.parse(localStorage.getItem(ATTN_KEY) || "[]");
-    if (!arr.includes(id)) { arr.push(id); localStorage.setItem(ATTN_KEY, JSON.stringify(arr.slice(-50))); }
-  } catch (e) {}
+    h("div", { class: "check-head" },
+      h("span", { class: "t" }, "检查项"),
+      h("span", { class: "hint" }, `延迟 ${slowChecks.length} · 错误 ${errChecks.length} · `,
+        attnAll ? h("span", { style: "color:var(--attention);font-weight:600" }, `${attnAll} 项需关注`) : "全部稳定"),
+      h("span", { class: "hint right" }, "延迟与错误同次产生 · 点击查看详情 →")),
+    row);
 }
 
-function attentionPanel(latest) {
-  const items = (latest && latest.attentionItems) || [];
-  if (!items.length) {
-    const total = latest ? (latest.errorCategories || []).reduce((a, c) => a + (c.count || 0), 0) : 0;
-    return h("div", { class: "attn ok" },
-      h("span", { class: "badge", html: '<svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M3.5 8.5l3 3 6-7" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>' }),
-      h("div", {}, h("div", { class: "title" }, "All clear"),
-        h("div", { class: "sub" }, `Latest run · no attention items · ${total} ERROR classified`)));
-  }
-  if (latest && isAttnDismissed(latest.id)) return null;   // dismissed for this report — hide until a new attention run
-  return h("div", { class: "attn bad" },
-    h("div", { class: "head" }, h("span", { class: "badge" }, "!"), h("span", { class: "title" }, `${items.length} need attention`),
-      h("button", { class: "attn-x", title: "Dismiss — won't show again for this report",
-        onclick: () => { dismissAttn(latest.id); render(); } }, "×")),
-    h("div", {}, items.map((it) => {
-      const txt = typeof it === "string" ? it : it.text;
-      return h("div", { class: "item" }, h("span", { class: "pip", style: `background:var(--attention)` }), h("span", { class: "txt" }, txt));
-    })));
+function detailBlock(c) {
+  const stable = c.verdict !== "needs_attention";
+  return h("div", { class: "card detail" },
+    h("div", { class: "dt-head" },
+      h("span", { class: "dot", style: `background:${c.color}` }),
+      h("span", { class: "nm" }, c.name),
+      c.sub && h("span", { class: "sub mono" }, c.sub),
+      h("span", { class: "vd " + (stable ? "ok" : "bad") }, stable ? "stable · 可接受" : "需关注"),
+      h("span", { class: "cur" }, "当前 ", h("strong", { class: "mono" }, c.value + c.unit), "  ", c.rate)),
+    h("p", { class: "dt-text" }, c.text));
 }
 
-function tile(label, value, unit, sub, tone) {
-  return h("div", { class: "tile" },
-    h("div", { class: "l" }, label),
-    h("div", { class: "v mono", style: tone ? `color:var(--${tone})` : "" }, String(value), unit && h("span", { class: "u" }, unit)),
-    sub && h("div", { class: "s" }, sub));
-}
+function graphsBlock(selCheck) {
+  const bk = buckets(state.range);
+  const rangeLabel = state.range === "1D" ? "过去 24 小时 · 按小时" : state.range === "7D" ? "过去 7 天" : "过去 30 天";
+  const W = ((document.querySelector("main") || {}).clientWidth || 1100) - 96;
+  const graphW = Math.max(W, 360);
+  const minSlot = state.range === "1D" ? 54 : state.range === "30D" ? 42 : 0;
+  const models = modelSeries();
+  const eseries = errSeriesActive();
+  const errEmph = selCheck.group === "error" ? selCheck.key : null;
+  const toggle = seg([{ l: "Bar", v: "bar" }, { l: "Line", v: "line" }], state.type, (v) => { state.type = v; render(); });
+  // click a category in the legend to highlight it (error → also selects the card; slow → toggles model emphasis)
+  const errPick = (k) => { state.sel = { group: "error", key: k }; render(); };
+  const slowPick = (k) => { state.slowEmph = state.slowEmph === k ? null : k; render(); };
 
-function statusBadge(s) {
-  const map = { ok: ["ok", "ok"], partial: ["warn", "partial"], attention: ["attention", "attention"], watching: ["accent", "watching"], ended: ["ok", "ended"] };
-  const [tone, label] = map[s] || map.ok;
-  return h("span", { class: "badge-status", style: `color:var(--${tone})` }, h("span", { class: "d", style: `background:var(--${tone})` }), label);
-}
-const triggerLabel = { scheduled: "scheduled", manual: "manual", catchup: "catchup" };
-
-/* -------- copy-id (§6.1) -------- */
-function copyButtons(id) {
-  const prompt = `InkPal Monitor report ${id} — I want to ask: `;
-  const mk = (label, text, primary) => h("button", { class: "btn" + (primary ? " primary" : ""), onclick: (e) => {
-    navigator.clipboard.writeText(text).then(() => { const b = e.target; const o = b.textContent; b.textContent = "Copied ✓"; b.classList.add("copied"); setTimeout(() => { b.textContent = o; b.classList.remove("copied"); }, 1400); });
-  } }, label);
-  return h("div", { class: "copy-row" },
-    mk("Copy follow-up prompt", prompt, true),
-    mk("Copy id only", id, false),
-    h("span", { class: "hint", style: "align-self:center;color:var(--faint);font-size:11.5px" }, "paste into a Claude Code session to ask about this report"));
-}
-
-/* ============================ Trends view ============================== */
-function renderTrend() {
-  const runsAll = state.runs.slice().sort((a, b) => (a.id < b.id ? -1 : 1));
-  const days = buildCalendarDays(runsAll, state.range);
-  const latest = runsAll[runsAll.length - 1];
-  if (!runsAll.length) return emptyState();
-
-  const W = Math.min((document.querySelector("main") || {}).clientWidth || 1100, 1132) - 32;
-  const half = (W - 14) / 2;
-  const ld = mapRun(latest);
-  const clientExTotal = ld.ga4fam ? Object.values(ld.ga4fam).reduce((a, b) => a + b, 0) : null;
-  const series = ga4Series(days);
-
-  const fcb = latest.ga4 && latest.ga4.firstCharBuckets ? latest.ga4.firstCharBuckets : null;
-  let buckets = [];
-  if (fcb) {
-    const tot = Object.values(fcb).reduce((a, b) => a + b, 0) || 1;
-    buckets = Object.entries(fcb).map(([k, v]) => ({ label: k.replace(/_/g, "–"), pct: Math.round((v / tot) * 100) }));
+  function panel(title, markup, legendItems, emph, withToggle, onPick) {
+    return h("div", { class: "panel" },
+      h("div", { class: "p-head" }, h("span", { class: "p-t" }, title), withToggle && h("span", { class: "p-toggle" }, toggle)),
+      svgBox(markup),
+      legendItems && legendEl(legendItems, emph, onPick));
   }
 
-  return h("div", { class: "stack" },
-    attentionPanel(latest),
-    h("div", { class: "tiles" },
-      tile(`ERROR (${(latest.window && latest.window.hours) || 24}h)`, (latest.errorCategories || []).reduce((a, c) => a + (c.count || 0), 0), null, "latest", null),
-      tile("p95 latency", fmt2(ld.latency.p95), "s", `p99 ${fmt2(ld.latency.p99)}s`, null),
-      tile("Slow Stream", ld.latency.slow, " evts", ld.latency.slow > 10 ? "spike" : "normal", ld.latency.slow > 10 ? "attention" : null),
-      tile("Client exceptions", clientExTotal == null ? "—" : clientExTotal, clientExTotal == null ? null : " evts", clientExTotal == null ? "GA4 skipped" : "story_parse etc.", null)),
-    card("Error trend", "by day · count; hatched = missing day", "01", null,
-      svgBox(stackedErrorChart(days, dark(), W, 210)),
-      legend(CATS.map((c) => ({ color: c.color, label: c.name })))),
-    h("div", { class: "grid2" },
-      card("Latency + Slow Stream", "p50 / p95 / p99 · seconds", "02", null,
-        svgBox(latencyChart(days, dark(), half, 196)),
-        legend([{ color: dark() ? "#5fb0ff" : "#2f7fe0", label: "p50", line: 1 }, { color: dark() ? "#e8973a" : "#c47619", label: "p95", line: 1 }, { color: dark() ? "#ff7d6e" : "#e0584c", label: "p99", line: 1 }])),
-      card("Client events (GA4)", "exception_* families", "03", null,
-        series.length ? svgBox(ga4LineChart(days, series, dark(), half, 196)) : h("div", { class: "hint", style: "padding:20px 0;color:var(--faint)" }, "No GA4 data"),
-        series.length && legend(series.map((s) => ({ color: s.color, label: s.label, line: 1 }))))),
-    h("div", { class: "grid2" },
-      card("time_to_firstChar buckets", "latest run", "04", null,
-        buckets.length ? svgBox(hbarBuckets(buckets, dark(), half, "#4f86e0")) : h("div", { class: "hint", style: "padding:20px 0;color:var(--faint)" }, "No GA4 for this window")),
-      card("fixer health", "trigger count trend", "05", null,
-        svgBox(fixerChart(days, dark(), half, 120)),
-        legend([{ color: "#4f86e0", label: "Unescaped", line: 1 }, { color: "#3fa9bd", label: "Curly", line: 1 }, { color: dark() ? "#5a5e68" : "#c4c7cf", label: "PASSTHROUGH", line: 1 }]))),
-    card("Run history", "click a row for the full report", "06", null, runHistory(runsAll)));
-}
-
-function runHistory(runsAll) {
-  const rows = runsAll.slice().reverse();
-  const tb = h("tbody");
-  rows.forEach((r) => {
-    const attn = (r.attentionItems || []).length;
-    const errs = (r.errorCategories || []).reduce((a, c) => a + (c.count || 0), 0);
-    tb.append(h("tr", { class: "clickable", onclick: () => openRunDetail(r) },
-      h("td", { class: "mono", style: "color:var(--sub)" }, r.id.replace("T", " ").replace(/(\d{2})(\d{2})$/, "$1:$2")),
-      h("td", {}, (r.window && r.window.hours || 24) + "h"),
-      h("td", {}, h("span", { class: "badge-trigger" }, triggerLabel[r.trigger] || r.trigger)),
-      h("td", {}, statusBadge(r.status)),
-      h("td", { class: "mono", style: "text-align:right" }, r.status === "partial" ? "partial" : errs),
-      h("td", { style: "text-align:right;font-weight:600;color:" + (attn ? "var(--attention)" : "var(--faint)") }, attn || "0")));
-  });
-  return h("table", {},
-    h("thead", {}, h("tr", {}, ["Time", "Window", "Trigger", "Status", "ERROR", "Attention"].map((t, i) =>
-      h("th", { style: i >= 4 ? "text-align:right" : "" }, t)))), tb);
+  return h("div", { class: "card graphs" },
+    h("div", { class: "sub-head" }, h("span", { class: "t" }, "延迟报告"), h("span", { class: "hint" }, "p95 / p99 折线 · 慢请求按模型分色")),
+    panel(`${rangeLabel} · 延迟分位 p95 / p99（秒）`,
+      breakdownChart(latChartData(bk), LAT_SERIES, { type: "line", dark: dark(), graphW, minSlot, h: 190 }), LAT_SERIES, null, false),
+    panel(`${rangeLabel} · Slow Stream 按慢速模型分色`,
+      models.length ? breakdownChart(slowChartData(bk), models, { type: state.type, dark: dark(), emphasizeKey: state.slowEmph, graphW, minSlot, h: 220 })
+        : `<div class="empty-mini">本期无 Slow Stream</div>`,
+      models.length ? models : null, state.slowEmph, models.length > 0, models.length ? slowPick : null),
+    h("div", { class: "panel-sep" }),
+    h("div", { class: "sub-head" }, h("span", { class: "t" }, "错误报告"), h("span", { class: "hint" }, "按错误类型分色堆叠 · 点击卡片或图例高亮该类型")),
+    panel(`${rangeLabel} · 错误按类型分色堆叠`,
+      breakdownChart(errChartData(bk, eseries), eseries, { type: state.type, dark: dark(), emphasizeKey: errEmph, graphW, minSlot, h: 240 }),
+      eseries, errEmph, true, errPick));
 }
 
 function emptyState() {
   return h("div", { class: "card" }, h("div", { class: "empty" },
     h("div", { class: "ic", html: '<svg width="30" height="30" viewBox="0 0 26 26" fill="none"><path d="M4 14.5h4l2.2-6 3.4 11 2.6-8 1.8 3h4" stroke="var(--sub)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>' }),
     h("h2", {}, "No runs yet"),
-    h("p", {}, "The menu bar tool runs a daily analysis of the last 24h of production logs. You can also click 'Analyze now' in the menu bar, or run the inkpal-error-analysis skill manually in the server repo.")));
+    h("p", {}, "工具每个整点分析最近 1 小时的生产日志。也可在菜单栏点 “Analyze now (last 1h)”，或在 server repo 手动跑 inkpal-error-analysis skill。")));
 }
 
-/* --------------------------- run detail (modal) -------------------------- */
-const trendGlyph = { up: "↑", down: "↓", flat: "→", new: "✦", gone: "○", new_baseline: "·" };
-function openRunDetail(r) {
-  const lat = r.latency || {};
-  const rows = (r.errorCategories || []).map((c) => {
-    const col = c.verdict === "needs_attention" ? "var(--attention)" : c.verdict === "resolved" ? "var(--ok)" : "var(--sub)";
-    return h("tr", {},
-      h("td", {}, h("span", { class: "cat-dot" }, h("span", { class: "d", style: `background:${catFor(c.name).color}` }), c.name)),
-      h("td", { class: "mono", style: "text-align:right" }, c.count),
-      h("td", { class: "mono", style: "text-align:right;color:var(--sub)" }, c.ratePerHour),
-      h("td", { style: "color:var(--sub)" }, (trendGlyph[c.trend] || "") + " " + c.trend),
-      h("td", { style: "color:var(--sub)" }, c.userImpact || ""),
-      h("td", { style: `text-align:right;font-weight:600;font-size:11px;color:${col}` }, c.verdict === "needs_attention" ? "attention" : c.verdict === "resolved" ? "resolved" : "stable"));
-  });
-  const slow = lat.slowestLane;
-  const body = h("div", { class: "mbody" },
-    h("div", { class: "subh" }, h("span", { class: "n mono" }, "①"), "Classification"),
-    h("table", {}, h("thead", {}, h("tr", {}, ["Category", "count", "/h", "trend", "user impact", "verdict"].map((t, i) =>
-      h("th", { style: i === 1 || i === 2 || i === 5 ? "text-align:right" : "" }, t)))), h("tbody", {}, rows)),
-    h("div", { class: "subh" }, h("span", { class: "n mono" }, "②"), "Attention"),
-    (r.attentionItems || []).length
-      ? h("ul", { style: "margin:0;padding-left:18px;font-size:12.5px;line-height:1.7" }, r.attentionItems.map((t) => h("li", {}, typeof t === "string" ? t : t.text)))
-      : h("div", { class: "hint", style: "color:var(--faint)" }, "none"),
-    h("div", { class: "subh" }, h("span", { class: "n mono" }, "③"), "Latency"),
-    h("p", { style: "font-size:12.5px;margin:0;line-height:1.65" },
-      `p50 ${fmt2(lat.p50s)}s / p95 ${fmt2(lat.p95s)}s / p99 ${fmt2(lat.p99s)}s · Slow Stream ${lat.slowStreamCount ?? 0}.`,
-      slow ? ` slowest lane ` : "", slow ? h("code", {}, `${slow.model} / ${slow.provider} @ ${slow.tps} TPS, ${slow.durationS}s`) : "",
-      lat.reading ? h("div", { style: "color:var(--sub);margin-top:4px" }, lat.reading) : ""),
-    h("div", { class: "subh" }, h("span", { class: "n mono" }, "④"), "vs. previous"),
-    h("p", { style: "font-size:12.5px;color:var(--sub);margin:0;line-height:1.65" }, r.comparisonNote || "—"),
-    copyButtons(r.id));
-  showModal(`${r.id.slice(0, 10)} · ${(r.window && r.window.hours) || 24}h 报告`,
-    [h("span", { class: "badge-trigger" }, triggerLabel[r.trigger] || r.trigger), statusBadge(r.status),
-     h("span", { class: "mono", style: "margin-left:auto;font-size:11.5px;color:var(--faint)" }, "revision · " + r.revision)],
-    body);
-}
-
-function showModal(title, metaRow, body) {
-  const overlay = h("div", { class: "overlay", onclick: (e) => { if (e.target === overlay) overlay.remove(); } },
-    h("div", { class: "modal" },
-      h("div", { class: "mhead", style: "position:relative" },
-        h("button", { class: "close", onclick: () => overlay.remove() }, "✕"),
-        h("h2", {}, title),
-        h("div", { style: "display:flex;align-items:center;gap:10px;margin-top:6px" }, metaRow)),
-      body));
-  document.body.append(overlay);
-}
-
-/* ============================ Deploy Watch view ============================== */
-function renderDeploy() {
-  if (!state.watch.length) return h("div", { class: "card" }, h("div", { class: "empty" },
-    h("h2", {}, "No deploy-watch sessions"),
-    h("p", {}, "Click 'Start deploy watch' in the menu bar and pick a revision; the tool runs deploy-watch at +5m/+10m/+30m/+1h/+4h checkpoints and shows results here.")));
-  const sessions = state.watch.slice().sort((a, b) => (a.id < b.id ? 1 : -1));
-  if (state.sel >= sessions.length) state.sel = 0;
-  const cur = sessions[state.sel];
-  const list = h("div", { class: "sess-list" }, sessions.map((s, i) =>
-    h("div", { class: "sess" + (i === state.sel ? " on" : ""), onclick: () => { state.sel = i; render(); } },
-      h("div", { class: "r mono" }, s.revision.replace("inkpal-oct20-", "")),
-      h("div", { class: "m" }, s.id.slice(0, 15).replace("T", " ").replace(/(\d{2})(\d{2})$/, "$1:$2") + " · ", statusBadge(s.status)))));
-  return h("div", { class: "deploy-wrap" }, list, deployDetail(cur));
-}
-
-function deployDetail(s) {
-  const dc = s.deployContext || {};
-  const focus = h("div", {}, (s.watchFocus || []).map((f) =>
-    h("div", { class: "focus" }, h("span", { class: "fp", style: `background:var(--${f.status === "flagged" ? "attention" : "ok"})` }),
-      h("span", {}, f.text))));
-  const tl = h("div", { class: "timeline" }, (s.checkpoints || []).map((cp) => {
-    const hit = cp.focusHit || cp.newSignature || cp.verdict === "needs_attention";
-    const cats = (cp.categories || []).filter((c) => c.count).map((c) => `${c.name} ×${c.count}`).join(", ") || "no new errors";
-    return h("div", { class: "cp" + (hit ? " hit" : "") },
-      h("div", { class: "off mono" }, cp.offset),
-      h("div", { class: "body" },
-        h("div", { style: "font-size:12.5px;font-weight:600;color:" + (hit ? "var(--attention)" : "var(--text)") }, cats, hit ? "  ⚠️" : ""),
-        h("div", { style: "font-size:12px;color:var(--sub);margin-top:3px;line-height:1.5" }, cp.note || "")));
-  }));
-  const children = [
-    card(s.revision, dc.commitTitle || "", null,
-      h("span", { class: "right" }, statusBadge(s.status)),
-      h("div", { style: "font-size:12.5px;color:var(--sub);line-height:1.6" }, dc.summary || ""),
-      dc.gitHash && h("div", { class: "mono", style: "font-size:11px;color:var(--faint);margin-top:6px" }, "commit " + dc.gitHash + " · deployed " + (s.deployedAt || "").slice(0, 16).replace("T", " "))),
-    card("Watch focus (watchFocus)", "set by Claude from the diff", null, null, focus),
-    card("Checkpoint timeline", (s.schedule || []).join(" / "), null, null, tl),
-  ];
-  if (s.finalVerdict) children.push(h("div", { class: "verdict-card " + (s.finalVerdict.overallStatus === "ok" ? "ok" : "bad") },
-    h("div", { style: "font-weight:650;color:var(--" + (s.finalVerdict.overallStatus === "ok" ? "ok" : "attention") + ")" }, s.finalVerdict.overallStatus === "ok" ? "✓ Deploy stable" : "⚠️ Needs attention"),
-    h("div", { style: "font-size:12.5px;color:var(--sub);margin-top:4px;line-height:1.55" }, s.finalVerdict.text)));
-  else children.push(h("div", { class: "verdict-card", style: "background:var(--inset);color:var(--sub);font-size:12.5px" }, "Watching… final verdict at the last checkpoint."));
-  children.push(copyButtons(s.id));
-  return h("div", { class: "stack" }, ...children);
-}
-
-/* ------------------------------- top render ------------------------------ */
-function render() {
-  app().innerHTML = "";
-  app().append(state.view === "trend" ? renderTrend() : renderDeploy());
-}
-
+/* -------------------------------- topbar --------------------------------- */
 function renderTopbar() {
   const tb = document.getElementById("topbar");
   tb.innerHTML = "";
-  const latest = state.runs.slice().sort((a, b) => (a.id < b.id ? -1 : 1)).pop();
+  const latest = hourlyRuns().pop();
   [
     h("span", { class: "title" }, "InkPal Monitor"),
-    seg([{ l: "Trends", v: "trend" }, { l: "Deploy Watch", v: "deploy" }], state.view, (v) => { state.view = v; render(); renderTopbar(); }),
-    state.source === "sample" && h("span", { class: "src-badge" }, "Sample data"),
     h("span", { class: "spacer" }),
-    state.view === "trend" && seg([{ l: "7d", v: 7 }, { l: "30d", v: 30 }, { l: "90d", v: 90 }], state.range, (v) => { state.range = v; render(); renderTopbar(); }),
     latest && h("span", { class: "last" }, "Last run " + latest.id.replace("T", " ").replace(/(\d{2})(\d{2})$/, "$1:$2")),
-    h("button", { class: "icon-btn", title: "明暗切换", onclick: toggleTheme }, dark() ? "☀" : "☾"),
   ].filter(Boolean).forEach((el) => tb.append(el));
 }
 

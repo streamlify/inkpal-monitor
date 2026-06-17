@@ -29,16 +29,40 @@ public enum RunStore {
         return out
     }
 
-    /// Parse just the fields the menu bar summary needs from the most-recent run file.
+    /// Summary for the menu bar = the run with the most-recent COVERAGE (max window.endUTC), not the
+    /// lexicographically-last filename. Hourly ids are the analyzed hour's start (minute 00), so a
+    /// same-hour manual run (minute > 00) or a legacy file could otherwise out-sort a fresh hourly write.
     public static func latestRunSummary(dir: URL) -> RunSummary? {
-        guard let f = sortedJSONFiles(dir).last,
-              let d = try? Data(contentsOf: f),
-              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
-        let window = obj["window"] as? [String: Any]
+        var best: (key: String, obj: [String: Any], id: String)?
+        for f in sortedJSONFiles(dir) {
+            guard let d = try? Data(contentsOf: f),
+                  let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
+            let id = obj["id"] as? String ?? f.deletingPathExtension().lastPathComponent
+            // ISO8601 UTC strings compare lexicographically; fall back to id when window is absent
+            let key = ((obj["window"] as? [String: Any])?["endUTC"] as? String) ?? id
+            if best == nil || key > best!.key { best = (key, obj, id) }
+        }
+        guard let b = best else { return nil }
+        let window = b.obj["window"] as? [String: Any]
         return RunSummary(
-            id: obj["id"] as? String ?? f.deletingPathExtension().lastPathComponent,
-            status: obj["status"] as? String ?? "ok",
+            id: b.id,
+            status: b.obj["status"] as? String ?? "ok",
             windowHours: (window?["hours"] as? NSNumber)?.doubleValue ?? 24,
-            attentionCount: (obj["attentionItems"] as? [Any])?.count ?? 0)
+            attentionCount: (b.obj["attentionItems"] as? [Any])?.count ?? 0)
+    }
+
+    /// True if any *.json record was written/modified at or after `since` AND parses as JSON — confirms a
+    /// run actually produced a usable record (the dashboard skips unparseable files, so a fresh-but-corrupt
+    /// write shouldn't read as success). Robust to whichever id the run chose.
+    public static func hasFreshRecord(dir: URL, since: Date) -> Bool {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        return files.contains { f in
+            guard f.pathExtension == "json",
+                  ((try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) >= since,
+                  let d = try? Data(contentsOf: f),
+                  (try? JSONSerialization.jsonObject(with: d)) != nil else { return false }
+            return true
+        }
     }
 }

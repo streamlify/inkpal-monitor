@@ -6,11 +6,10 @@ import Network
 public final class APIServer: @unchecked Sendable {
     private let webRoot: URL
     private let runsDir: URL
-    private let watchDir: URL
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "apiserver")
-    public init(webRoot: URL, runsDir: URL, watchDir: URL) {
-        self.webRoot = webRoot; self.runsDir = runsDir; self.watchDir = watchDir
+    public init(webRoot: URL, runsDir: URL) {
+        self.webRoot = webRoot; self.runsDir = runsDir
     }
 
     /// Bind 127.0.0.1 on the first free port in 8765...8800 and start accepting connections.
@@ -64,7 +63,6 @@ public final class APIServer: @unchecked Sendable {
     private func route(_ rawPath: String) -> (String, String, Data) {
         let path = rawPath.split(separator: "?").first.map(String.init) ?? rawPath
         if path == "/api/runs.json" { return ("200 OK", "application/json", RunStore.aggregatedJSON(dir: runsDir)) }
-        if path == "/api/watch-sessions.json" { return ("200 OK", "application/json", RunStore.aggregatedJSON(dir: watchDir)) }
         let rel = path == "/" ? "index.html" : String(path.drop(while: { $0 == "/" }))
         guard !rel.contains("..") else { return ("403 Forbidden", "text/plain", Data("forbidden".utf8)) }
         let file = webRoot.appendingPathComponent(rel)
