@@ -15,11 +15,6 @@ final class AppState {
     @ObservationIgnored private let gate = JobGate()
     @ObservationIgnored private var server: APIServer?
     @ObservationIgnored private var timer: Timer?
-    // last scheduled/catchup run time — drives the hourly cadence and catch-up span
-    @ObservationIgnored private var lastScheduledRun: Date? {
-        get { UserDefaults.standard.object(forKey: "lastScheduledRun") as? Date }
-        set { UserDefaults.standard.set(newValue, forKey: "lastScheduledRun") }
-    }
 
     var iconName: String {
         switch phase {
@@ -73,12 +68,16 @@ final class AppState {
     func tick() { runDueIfNeeded() }
     // wake/launch also just re-checks what's due (catch-up vs a single hourly run)
     func checkCatchUp() { runDueIfNeeded() }
-    // single decision point so the per-minute timer and the wake handler can't double-fire or lose a catch-up:
-    // ≥2 missed clock hours → one batched catch-up; exactly 1 (or never-run) → a normal hourly run.
+    // Single decision point (per-minute timer + wake handler both route here). The owed span is derived
+    // from the records on disk — the end of the last scheduled/catchup hourly coverage to now — so missed
+    // OR failed runs self-heal: the next tick still sees the gap and re-covers every missing clock hour.
+    // ≥2 owed hours → one batched catch-up (capped); exactly 1 (or none recorded yet) → a normal hourly run.
     private func runDueIfNeeded() {
-        let missed = Scheduler.missedHours(now: Date(), lastRun: lastScheduledRun)
+        let lastEnd = RunStore.lastScheduledHourEnd(dir: Paths.runsDir)
+        let missed = lastEnd == nil ? 1 : Scheduler.missedHours(now: Date(), lastRun: lastEnd!)
+        if missed <= 0 { return }
         if missed >= 2 { run(hours: min(missed, 24), trigger: "catchup") }
-        else if missed >= 1 || lastScheduledRun == nil { run(hours: 1, trigger: "scheduled") }
+        else { run(hours: 1, trigger: "scheduled") }
     }
     func runNow() { run(hours: 1, trigger: "manual") }
     // open a visible Terminal running the analysis live (decoupled from the headless gate; skill writes the RunRecord)
@@ -94,17 +93,13 @@ final class AppState {
         Task {
             guard await gate.tryAcquire() else { if trigger == "manual" { summary = "Busy — please wait…" }; return }
             defer { Task { await gate.release() } }
-            // watermark = the current hour's start at DISPATCH, so a run that finishes after a new hour
-            // boundary doesn't mark that next (unanalyzed) hour as covered. [oldWatermark, coverTo) ==
-            // exactly the completed clock hours this run analyzes.
-            let coverTo = Scheduler.hourStart(Date())
             let started = Date()
             phase = .running
             summary = trigger == "catchup" ? "Catching up… (\(hours)h)" : "Analyzing… (\(hours)h window)"
             let job = ClaudeJob(runner: ProcessCommandRunner(extraEnv: ProcessCommandRunner.gcloudEnv, registry: .shared), serverRepoPath: serverRepoPath)
             let o = await job.runAnalysis(windowHours: hours, trigger: trigger)
-            if trigger != "manual" { lastScheduledRun = coverTo }
-            // success = claude ok AND a RunRecord was actually written this run (by mtime, not filename order)
+            // success = claude ok AND a RunRecord was actually written this run (by mtime, not filename order).
+            // No watermark to advance — the next tick recomputes the owed span from the records (self-healing).
             let wrote = RunStore.hasFreshRecord(dir: Paths.runsDir, since: started)
             refreshSummary(jobOK: o.ok && wrote)
         }

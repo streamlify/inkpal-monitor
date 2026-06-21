@@ -45,6 +45,17 @@ final class RunStoreTests: XCTestCase {
         XCTAssertEqual(s.id, "2026-06-16T2000")   // later endUTC wins despite earlier filename
         XCTAssertEqual(s.status, "attention"); XCTAssertEqual(s.attentionCount, 1)
     }
+    func testLastScheduledHourEnd() {
+        let d = tmp()
+        // scheduled + catchup hourly runs → counted; manual + a longer-window run → ignored
+        write(d, "2026-06-17T1000.json", #"{"id":"2026-06-17T1000","trigger":"catchup","window":{"hours":1,"endUTC":"2026-06-17T11:00:00Z"}}"#)
+        write(d, "2026-06-17T1100.json", #"{"id":"2026-06-17T1100","trigger":"scheduled","window":{"hours":1,"endUTC":"2026-06-17T12:00:00Z"}}"#)
+        write(d, "2026-06-17T1230.json", #"{"id":"2026-06-17T1230","trigger":"manual","window":{"hours":1,"endUTC":"2026-06-17T13:30:00Z"}}"#)
+        write(d, "2026-06-17T0000.json", #"{"id":"2026-06-17T0000","trigger":"manual","window":{"hours":24,"endUTC":"2026-06-17T23:59:00Z"}}"#)
+        let f = ISO8601DateFormatter()
+        XCTAssertEqual(RunStore.lastScheduledHourEnd(dir: d), f.date(from: "2026-06-17T12:00:00Z"))  // the scheduled 1100 wins, manual ignored
+        XCTAssertNil(RunStore.lastScheduledHourEnd(dir: tmp()))
+    }
     func testHasFreshRecord() {
         let d = tmp()
         let before = Date()

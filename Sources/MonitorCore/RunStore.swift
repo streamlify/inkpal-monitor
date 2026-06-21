@@ -51,6 +51,27 @@ public enum RunStore {
             attentionCount: (b.obj["attentionItems"] as? [Any])?.count ?? 0)
     }
 
+    /// End of the most recent SCHEDULED/CATCHUP hourly coverage (max window.endUTC among auto hourly runs).
+    /// This is "when the last scheduled analysis covered up to" — the catch-up span is [this, now]. Derived
+    /// from the records on disk (not a separate watermark), so a missed/failed run self-heals on the next tick.
+    /// Manual runs are ignored. nil = no scheduled hourly record yet.
+    public static func lastScheduledHourEnd(dir: URL) -> Date? {
+        let fmt = ISO8601DateFormatter()
+        // files are id-sorted ascending; for hourly auto runs higher id ⇒ later endUTC, so the first match
+        // walking newest→oldest is the latest coverage.
+        for f in sortedJSONFiles(dir).reversed() {
+            guard let d = try? Data(contentsOf: f),
+                  let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
+            let trigger = obj["trigger"] as? String ?? ""
+            guard trigger == "scheduled" || trigger == "catchup" else { continue }
+            let window = obj["window"] as? [String: Any]
+            let hours = (window?["hours"] as? NSNumber)?.doubleValue ?? 24
+            guard hours <= 1, let endStr = window?["endUTC"] as? String, let end = fmt.date(from: endStr) else { continue }
+            return end
+        }
+        return nil
+    }
+
     /// True if any *.json record was written/modified at or after `since` AND parses as JSON — confirms a
     /// run actually produced a usable record (the dashboard skips unparseable files, so a fresh-but-corrupt
     /// write shouldn't read as success). Robust to whichever id the run chose.
