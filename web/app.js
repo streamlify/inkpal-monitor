@@ -157,17 +157,34 @@ function modelSeries() {
   hourlyRuns().forEach((r) => ((r.latency && r.latency.slowLanes) || []).forEach((l) => { const k = laneKey(l); if (!keys.includes(k)) keys.push(k); }));
   return keys.map((k, i) => ({ key: k, name: k, color: MODEL_PALETTE[i % MODEL_PALETTE.length] }));
 }
-// the error categories to show: the 7 fixed ones + a distinct named series for EACH unmapped category
-// the skill emitted (fallback/429, CB 降权, degenerate loop, …) — every error shows its real name,
-// nothing is hidden behind a vague "其他".
-function errSeriesActive() {
-  const extra = [], seen = {};
+// stable color for each unmapped category name, assigned in all-time appearance order — so a chart bar
+// and the report dot for the same name always agree, regardless of which range the chart is scoped to.
+function extraColorMap() {
+  const used = new Set(ERR_CATS.map((c) => c.color));        // never reuse a canonical category's color
+  const pool = EXTRA_PALETTE.filter((c) => !used.has(c));
+  const pal = pool.length ? pool : EXTRA_PALETTE;
+  const m = {}; let n = 0;
   hourlyRuns().forEach((r) => (r.errorCategories || []).forEach((c) => {
     if (knownCat(c.name)) return;
     const key = c.name || "未分类";
-    if (!seen[key]) { seen[key] = true; extra.push({ key, name: key, color: EXTRA_PALETTE[extra.length % EXTRA_PALETTE.length] }); }
+    if (!(key in m)) m[key] = pal[n++ % pal.length];
   }));
-  return ERR_CATS.concat(extra);
+  return m;
+}
+// the error categories to show, scoped to the runs actually plotted (default = all hourly): only the
+// canonical families that occur in those runs (zero-count families dropped so the legend stays short)
+// + a distinct named series for EACH unmapped name — every error shows its real name, nothing hidden
+// behind a vague "其他".
+function errSeriesActive(runs) {
+  runs = runs || hourlyRuns();
+  const total = {}, extra = [], seen = {}, ec = extraColorMap();
+  runs.forEach((r) => (r.errorCategories || []).forEach((c) => {
+    const k = errKey(c.name); total[k] = (total[k] || 0) + (c.count || 0);
+    if (knownCat(c.name)) return;
+    const key = c.name || "未分类";
+    if (!seen[key]) { seen[key] = true; extra.push({ key, name: key, color: ec[key] }); }
+  }));
+  return ERR_CATS.filter((c) => (total[c.key] || 0) > 0).concat(extra);
 }
 
 function errChartData(bk, series) { return bk.map((b) => { const segs = {}; b.runs.forEach((r) => { const e = mapErrs(r); series.forEach((c) => segs[c.key] = (segs[c.key] || 0) + (e[c.key] || 0)); }); return { label: b.label, segs }; }); }
@@ -192,8 +209,9 @@ function trgBadge(trigger) {
   if (trigger === "scheduled") return h("span", { class: "trg clock", title: "定时", html: CLOCK_SVG });
   return h("span", { class: "trg" }, triggerLabel[trigger] || trigger || "");
 }
-// per-key colors, consistent with the error chart series (so report dots match the bars)
-function errColorMap() { const m = {}; errSeriesActive().forEach((s) => (m[s.key] = s.color)); return m; }
+// per-key colors, consistent with the error chart series (so report dots match the bars). Range-
+// independent: every canonical color + every all-time extra color, so any selected run's dots resolve.
+function errColorMap() { const m = {}; ERR_CATS.forEach((c) => (m[c.key] = c.color)); return Object.assign(m, extraColorMap()); }
 const errColorOf = (name, map) => map[errKey(name)] || "#9aa0aa";
 function modelColorMap() { const m = {}; modelSeries().forEach((s) => (m[s.key] = s.color)); return m; }
 
@@ -377,7 +395,7 @@ function graphsBlock() {
   const graphW = Math.max(W, 360);
   const minSlot = state.range === "1D" ? 54 : state.range === "30D" ? 42 : 0;
   const models = modelSeries();
-  const eseries = errSeriesActive();
+  const eseries = errSeriesActive(bk.flatMap((b) => b.runs));   // scope error series to the runs actually plotted
   const errEmph = state.errEmph;
   const toggle = seg([{ l: "Bar", v: "bar" }, { l: "Line", v: "line" }], state.type, (v) => { state.type = v; render(); });
   // click a category in the legend to toggle highlighting it (independent per chart)
@@ -399,16 +417,16 @@ function graphsBlock() {
   }
 
   return h("div", { class: "card graphs" },
+    h("div", { class: "sub-head" }, h("span", { class: "t" }, "错误报告"), h("span", { class: "hint" }, "按错误类型分色堆叠 · 点击图例高亮该类型")),
+    panel(`${rangeLabel} · 错误按类型分色堆叠`,
+      breakdownChart(errChartData(bk, eseries), eseries, { type: state.type, dark: dark(), emphasizeKey: errEmph, graphW, minSlot, h: 240, scrollKey: "err" }),
+      eseries, errEmph, true, errPick),
+    h("div", { class: "panel-sep" }),
     h("div", { class: "sub-head" }, h("span", { class: "t" }, "Slow Stream"), h("span", { class: "hint" }, "按慢速模型分色 · 点击图例高亮")),
     panel(`${rangeLabel} · Slow Stream 按慢速模型分色`,
       models.length ? breakdownChart(slowChartData(bk), models, { type: state.type, dark: dark(), emphasizeKey: state.slowEmph, graphW, minSlot, h: 220, scrollKey: "slow" })
         : `<div class="empty-mini">本期无 Slow Stream</div>`,
       models.length ? models : null, state.slowEmph, models.length > 0, models.length ? slowPick : null),
-    h("div", { class: "panel-sep" }),
-    h("div", { class: "sub-head" }, h("span", { class: "t" }, "错误报告"), h("span", { class: "hint" }, "按错误类型分色堆叠 · 点击图例高亮该类型")),
-    panel(`${rangeLabel} · 错误按类型分色堆叠`,
-      breakdownChart(errChartData(bk, eseries), eseries, { type: state.type, dark: dark(), emphasizeKey: errEmph, graphW, minSlot, h: 240, scrollKey: "err" }),
-      eseries, errEmph, true, errPick),
     h("div", { class: "panel-sep" }),
     h("div", { class: "sub-head" }, h("span", { class: "t" }, "延迟分位"), h("span", { class: "hint" }, "p95 / p99 折线（秒）")),
     panel(`${rangeLabel} · 延迟分位 p95 / p99（秒）`,

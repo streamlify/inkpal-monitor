@@ -13,19 +13,31 @@ const SEMANTIC = {
 };
 const sem = (k, dark) => (SEMANTIC[k] || SEMANTIC.ok)[dark ? "dark" : "light"];
 
-// 7 fixed error-category colors + an "other" catch-all. `match` maps the
-// skill's free-form RunRecord category names back to a stable color/key.
+// Canonical error-category taxonomy + an "other" catch-all. `match` consolidates
+// the skill's RunRecord category names — and ALL the near-synonym variants in
+// historical records — back to ONE stable key/color per family (e.g. "fallback 触发",
+// "Provider 限流429", "Provider rate limit" all collapse to `failover`). Order is
+// specific→general: the first matching rule wins, so list narrow signatures first.
+// failover sits LAST among real buckets on purpose: many names mention "fallback 兜住" as the
+// recovery path while the real root cause is filter/empty/truncation — let those match first, so
+// `failover` only captures names that are PRIMARILY about rate-limit / provider failover.
 const CATS = [
-  { key: "variantD",   name: "变体 D",         color: "#4f86e0", match: /变体\s*d|variant\s*d/i },
-  { key: "truncation", name: "Provider 硬截断", color: "#8a78d6", match: /硬截断|截断|truncat/i },
-  { key: "curly",      name: "Curly quote",    color: "#3fa9bd", match: /curly|弯引号|花引号/i },
-  { key: "filter",     name: "Content filter",  color: "#cf83c0", match: /content\s*filter|内容过滤|内容审查|filter/i },
-  { key: "empty",      name: "空响应",          color: "#6c7a93", match: /空响应|empty/i },
-  { key: "benign",     name: "良性短回复",      color: "#c2a04f", match: /良性|短回复|benign/i },
-  { key: "storykey",   name: "story 错键",      color: "#dd7059", match: /错键|story.?key|reply.?newsummary/i },
-  { key: "other",      name: "其他",            color: "#9aa0aa", match: /.*/ },
+  { key: "variantD",   name: "变体 D",            color: "#4f86e0", match: /变体\s*d|variant\s*d/i },
+  { key: "storykey",   name: "story 错键/字段错位", color: "#dd7059", match: /错键|键错位|错位|story.?key|wrong.?key|reply.?newsummary|必填空|必需字段空|字段空|缺必填|reply\s*[空缺]|缺对白|description|roleplay\s*reply/i },
+  { key: "stamp",      name: "时钟漂移 stamp",     color: "#7a6fd0", match: /invalid[\s_]*stamp|时钟漂移/i },
+  { key: "cb",         name: "CB 降权/候选不足",   color: "#a85f7a", match: /\bcb\b|断路|降权|候选全低|低于阈值/i },
+  { key: "loop",       name: "degenerate loop",   color: "#3fae8f", match: /degenerate\s*loop|死循环/i },
+  { key: "ctxlimit",   name: "上下文超限",         color: "#5f93a8", match: /上下文超限|context.*limit|token\s*上限|超长/i },
+  { key: "truncation", name: "Provider 硬截断",    color: "#8a78d6", match: /硬截断|截断|truncat/i },
+  { key: "curly",      name: "Curly quote",       color: "#3fa9bd", match: /curly|弯引号|花引号/i },
+  { key: "malformed",  name: "JSON 结构损坏",      color: "#8f8a3f", match: /未转义|结构损坏|结构破坏|无引号\s*key|裸引号|缺冒号|裸文本|unescaped|控制字符/i },
+  { key: "filter",     name: "Content filter",     color: "#cf83c0", match: /content\s*filter|内容过滤|内容审查|filter/i },
+  { key: "empty",      name: "空响应",             color: "#6c7a93", match: /空响应|empty/i },
+  { key: "benign",     name: "良性短回复",         color: "#c2a04f", match: /良性|短回复|benign/i },
+  { key: "failover",   name: "限流 / fallback",   color: "#e0954a", match: /fallback|限流|rate\s*limit|429/i },
+  { key: "other",      name: "其他",               color: "#9aa0aa", match: /.*/ },
 ];
-const ERR_CATS = CATS.slice(0, CATS.length - 1);   // the 7 real categories (no "other")
+const ERR_CATS = CATS.slice(0, CATS.length - 1);   // the real categories (no "other")
 const catFor = (name) => CATS.find((c) => c.match.test(name || "")) || CATS[CATS.length - 1];
 
 // Slow Stream by-model palette — assigned to distinct model names in window order.
