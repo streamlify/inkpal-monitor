@@ -14,7 +14,11 @@ final class ClaudeJobTests: XCTestCase {
         XCTAssertTrue(o.ok); XCTAssertEqual(o.sessionId, "s1")
         let c = mock.calls[0]
         XCTAssertEqual(c.exe, "claude"); XCTAssertEqual(c.cwd, "/repo")
-        XCTAssertEqual(Array(c.args.prefix(3)), ["-p", "--output-format", "json"])
+        XCTAssertEqual(c.args.first, "-p")
+        let mi = c.args.firstIndex(of: "--model")!
+        XCTAssertEqual(c.args[mi + 1], "sonnet")          // headless 分析固定用 sonnet
+        let oi = c.args.firstIndex(of: "--output-format")!
+        XCTAssertEqual(c.args[oi + 1], "json")
         XCTAssertFalse(c.args.contains("--tools"))
         XCTAssertFalse(c.args.contains("--max-turns"))
         let ai = c.args.firstIndex(of: "--allowedTools")!

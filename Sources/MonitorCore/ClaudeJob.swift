@@ -15,7 +15,8 @@ public struct ClaudeJob: Sendable {
         self.runner = runner; self.serverRepoPath = serverRepoPath
     }
 
-    static let args = ["-p", "--output-format", "json", "--permission-mode", "acceptEdits",
+    // headless 分析固定用 sonnet（每小时定时跑，sonnet 足够且更快更省）
+    static let args = ["-p", "--model", "sonnet", "--output-format", "json", "--permission-mode", "acceptEdits",
                        "--allowedTools", "Bash", "Read", "Write", "Edit"]
 
     /// The analysis prompt — shared by the headless run and the Terminal-visible run (TerminalLauncher).
