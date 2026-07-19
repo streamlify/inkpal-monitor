@@ -11,6 +11,16 @@ final class AppState {
     var serverPort: UInt16? = nil
 
     @ObservationIgnored @AppStorage("serverRepoPath") var serverRepoPath = Defaults.serverRepoPath
+    @ObservationIgnored @AppStorage("analysisTool") private var analysisToolRaw = Defaults.analysisTool.rawValue
+    var analysisTool: AnalysisTool {
+        get { AnalysisTool(rawValue: analysisToolRaw) ?? Defaults.analysisTool }
+        set { analysisToolRaw = newValue.rawValue }
+    }
+    @ObservationIgnored @AppStorage("monitorIntervalHours") private var monitorIntervalHoursRaw = Defaults.monitorIntervalHours
+    var monitorIntervalHours: Int {
+        get { Scheduler.allowedMonitorIntervals.contains(monitorIntervalHoursRaw) ? monitorIntervalHoursRaw : Defaults.monitorIntervalHours }
+        set { monitorIntervalHoursRaw = Scheduler.allowedMonitorIntervals.contains(newValue) ? newValue : Defaults.monitorIntervalHours }
+    }
 
     @ObservationIgnored private let gate = JobGate()
     @ObservationIgnored private var server: APIServer?
@@ -58,10 +68,12 @@ final class AppState {
 
     private func preflight() async {
         let runner = ProcessCommandRunner(extraEnv: ProcessCommandRunner.gcloudEnv, registry: .shared)
-        if !(await runner.run("claude", ["--version"], stdin: nil, cwd: nil, timeout: 20)).ok {
-            phase = .attention; summary = "claude CLI unavailable — check install & login"
-        } else if !(await runner.run("gcloud", ["auth", "print-access-token"], stdin: nil, cwd: nil, timeout: 30)).ok {
-            phase = .attention; summary = "gcloud not authenticated — run gcloud auth login"
+        let tool = analysisTool
+        let executable = tool == .codex ? "codex" : "claude"
+        if !(await runner.run(executable, ["--version"], stdin: nil, cwd: nil, timeout: 20)).ok {
+            phase = .attention; summary = "\(tool.displayName) CLI unavailable — check install & login"
+        } else if !(await runner.run("gcloud", ["auth", "print-access-token", "--account=\(Defaults.gcloudAccount)"], stdin: nil, cwd: nil, timeout: 30)).ok {
+            phase = .attention; summary = "gcloud not authenticated as \(Defaults.gcloudAccount) — run gcloud auth login"
         }
     }
 
@@ -71,17 +83,19 @@ final class AppState {
     // Single decision point (per-minute timer + wake handler both route here). The owed span is derived
     // from the records on disk — the end of the last scheduled/catchup hourly coverage to now — so missed
     // OR failed runs self-heal: the next tick still sees the gap and re-covers every missing clock hour.
-    // ≥2 owed hours → one batched catch-up (capped); exactly 1 (or none recorded yet) → a normal hourly run.
+    // The configured interval controls when automatic monitoring is due; night hours are held until 08:00.
     private func runDueIfNeeded() {
-        let lastEnd = RunStore.lastScheduledHourEnd(dir: Paths.runsDir)
-        let missed = lastEnd == nil ? 1 : Scheduler.missedHours(now: Date(), lastRun: lastEnd!)
-        if missed <= 0 { return }
-        if missed >= 2 { run(hours: min(missed, 24), trigger: "catchup") }
-        else { run(hours: 1, trigger: "scheduled") }
+        let lastEnd = RunStore.scheduledCoverageWatermark(dir: Paths.runsDir)
+        guard let hours = Scheduler.dueMonitorHours(
+            now: Date(),
+            lastScheduledEnd: lastEnd,
+            configuredIntervalHours: monitorIntervalHours
+        ) else { return }
+        run(hours: hours, trigger: lastEnd != nil && hours > monitorIntervalHours ? "catchup" : "scheduled")
     }
     func runNow() { run(hours: 1, trigger: "manual") }
     // open a visible Terminal running the analysis live (decoupled from the headless gate; skill writes the RunRecord)
-    func analyzeInTerminal() { TerminalLauncher.analyze(hours: 1, repoPath: serverRepoPath) }
+    func analyzeInTerminal() { TerminalLauncher.analyze(hours: 1, repoPath: serverRepoPath, tool: analysisTool) }
     var dashboardURL: URL? { serverPort.map { URL(string: "http://127.0.0.1:\($0)/")! } }
     func openDashboard() { if let u = dashboardURL { NSWorkspace.shared.open(u) } }
 
@@ -95,12 +109,28 @@ final class AppState {
             defer { Task { await gate.release() } }
             let started = Date()
             phase = .running
-            summary = trigger == "catchup" ? "Catching up… (\(hours)h)" : "Analyzing… (\(hours)h window)"
-            let job = ClaudeJob(runner: ProcessCommandRunner(extraEnv: ProcessCommandRunner.gcloudEnv, registry: .shared), serverRepoPath: serverRepoPath)
-            let o = await job.runAnalysis(windowHours: hours, trigger: trigger)
-            // success = claude ok AND a RunRecord was actually written this run (by mtime, not filename order).
-            // No watermark to advance — the next tick recomputes the owed span from the records (self-healing).
-            let wrote = RunStore.hasFreshRecord(dir: Paths.runsDir, since: started)
+            let tool = analysisTool
+            summary = trigger == "catchup" ? "Catching up with \(tool.displayName)… (\(hours)h)" : "Analyzing with \(tool.displayName)… (\(hours)h window)"
+            let job = AnalysisJob(
+                runner: ProcessCommandRunner(extraEnv: ProcessCommandRunner.gcloudEnv, registry: .shared),
+                serverRepoPath: serverRepoPath,
+                tool: tool)
+            // Freeze the span anchor BEFORE the run: the prompt embeds the exact --start/--end derived
+            // from it, and acceptance below checks the SAME hours — a run straddling an hour boundary
+            // can't be judged against a shifted span.
+            let o = await job.runAnalysis(windowHours: hours, trigger: trigger, anchor: started)
+            // Acceptance: an automatic batch owes `hours` specific clock-hour records — require ALL of
+            // them fresh on disk, so a partial batch reads as failure and the gap-aware watermark re-owes
+            // the missing hours on the next tick. Manual runs keep the any-fresh-record check (their
+            // window is not hour-aligned). No watermark to advance — it's recomputed from the records.
+            let wrote: Bool
+            if trigger == "manual" {
+                wrote = RunStore.hasFreshRecord(dir: Paths.runsDir, since: started)
+            } else {
+                let anchorEnd = Scheduler.hourStart(started)
+                let expected = (0..<hours).map { anchorEnd.addingTimeInterval(TimeInterval(-3600 * $0)) }
+                wrote = RunStore.hasCompleteRun(dir: Paths.runsDir, expectedHourEnds: expected, since: started)
+            }
             refreshSummary(jobOK: o.ok && wrote)
         }
     }

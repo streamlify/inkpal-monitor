@@ -45,7 +45,7 @@ final class RunStoreTests: XCTestCase {
         XCTAssertEqual(s.id, "2026-06-16T2000")   // later endUTC wins despite earlier filename
         XCTAssertEqual(s.status, "attention"); XCTAssertEqual(s.attentionCount, 1)
     }
-    func testLastScheduledHourEnd() {
+    func testWatermarkContiguousCoverage() {
         let d = tmp()
         // scheduled + catchup hourly runs → counted; manual + a longer-window run → ignored
         write(d, "2026-06-17T1000.json", #"{"id":"2026-06-17T1000","trigger":"catchup","window":{"hours":1,"endUTC":"2026-06-17T11:00:00Z"}}"#)
@@ -53,8 +53,60 @@ final class RunStoreTests: XCTestCase {
         write(d, "2026-06-17T1230.json", #"{"id":"2026-06-17T1230","trigger":"manual","window":{"hours":1,"endUTC":"2026-06-17T13:30:00Z"}}"#)
         write(d, "2026-06-17T0000.json", #"{"id":"2026-06-17T0000","trigger":"manual","window":{"hours":24,"endUTC":"2026-06-17T23:59:00Z"}}"#)
         let f = ISO8601DateFormatter()
-        XCTAssertEqual(RunStore.lastScheduledHourEnd(dir: d), f.date(from: "2026-06-17T12:00:00Z"))  // the scheduled 1100 wins, manual ignored
-        XCTAssertNil(RunStore.lastScheduledHourEnd(dir: tmp()))
+        XCTAssertEqual(RunStore.scheduledCoverageWatermark(dir: d), f.date(from: "2026-06-17T12:00:00Z"))  // contiguous → latest end; manual ignored
+        XCTAssertNil(RunStore.scheduledCoverageWatermark(dir: tmp()))
+    }
+    // partial batch: hours 10,11,12 owed but only 10 and 12 written → watermark stops at the gap start (11:00)
+    func testWatermarkStopsAtGap() {
+        let d = tmp()
+        write(d, "2026-06-17T1000.json", #"{"id":"2026-06-17T1000","trigger":"scheduled","window":{"hours":1,"endUTC":"2026-06-17T11:00:00Z"}}"#)
+        write(d, "2026-06-17T1200.json", #"{"id":"2026-06-17T1200","trigger":"scheduled","window":{"hours":1,"endUTC":"2026-06-17T13:00:00Z"}}"#)
+        let f = ISO8601DateFormatter()
+        XCTAssertEqual(RunStore.scheduledCoverageWatermark(dir: d), f.date(from: "2026-06-17T11:00:00Z"))
+    }
+    // the oldest gap wins when several are missing (owed 4, only the last written)
+    func testWatermarkOldestGapWins() {
+        let d = tmp()
+        write(d, "2026-06-17T0900.json", #"{"id":"2026-06-17T0900","trigger":"scheduled","window":{"hours":1,"endUTC":"2026-06-17T10:00:00Z"}}"#)
+        write(d, "2026-06-17T1300.json", #"{"id":"2026-06-17T1300","trigger":"catchup","window":{"hours":1,"endUTC":"2026-06-17T14:00:00Z"}}"#)
+        let f = ISO8601DateFormatter()
+        // hours ending 11,12,13 are missing → coverage stops at 10:00 (start of the oldest gap)
+        XCTAssertEqual(RunStore.scheduledCoverageWatermark(dir: d), f.date(from: "2026-06-17T10:00:00Z"))
+    }
+    // a gap exactly 24h before the latest is beyond the 24h catch-up horizon — unfillable, must be ignored
+    func testWatermarkIgnoresGapAtCatchupHorizon() {
+        let d = tmp()
+        let f = ISO8601DateFormatter()
+        let latest = f.date(from: "2026-06-18T12:00:00Z")!
+        // earliest at latest-25h, gap at latest-24h, hours latest-23h...latest all covered
+        for k in [25] + Array(0...23) {
+            let end = f.string(from: latest.addingTimeInterval(TimeInterval(-3600 * k)))
+            write(d, "h\(k).json", #"{"id":"h\#(k)","trigger":"scheduled","window":{"hours":1,"endUTC":"\#(end)"}}"#)
+        }
+        XCTAssertEqual(RunStore.scheduledCoverageWatermark(dir: d), latest)
+    }
+    // gaps before the earliest record are pre-install history, not misses
+    func testWatermarkIgnoresPreHistory() {
+        let d = tmp()
+        write(d, "2026-06-17T2000.json", #"{"id":"2026-06-17T2000","trigger":"scheduled","window":{"hours":1,"endUTC":"2026-06-17T21:00:00Z"}}"#)
+        write(d, "2026-06-17T2100.json", #"{"id":"2026-06-17T2100","trigger":"scheduled","window":{"hours":1,"endUTC":"2026-06-17T22:00:00Z"}}"#)
+        let f = ISO8601DateFormatter()
+        XCTAssertEqual(RunStore.scheduledCoverageWatermark(dir: d), f.date(from: "2026-06-17T22:00:00Z"))
+    }
+    func testHasCompleteRun() {
+        let d = tmp()
+        let f = ISO8601DateFormatter()
+        let before = Date()
+        write(d, "2026-06-17T1000.json", #"{"id":"2026-06-17T1000","trigger":"scheduled","window":{"hours":1,"endUTC":"2026-06-17T11:00:00Z"}}"#)
+        write(d, "2026-06-17T1100.json", #"{"id":"2026-06-17T1100","trigger":"scheduled","window":{"hours":1,"endUTC":"2026-06-17T12:00:00Z"}}"#)
+        let both = [f.date(from: "2026-06-17T11:00:00Z")!, f.date(from: "2026-06-17T12:00:00Z")!]
+        XCTAssertTrue(RunStore.hasCompleteRun(dir: d, expectedHourEnds: both, since: before))
+        // one expected hour missing → the whole batch reads as failure
+        let three = both + [f.date(from: "2026-06-17T13:00:00Z")!]
+        XCTAssertFalse(RunStore.hasCompleteRun(dir: d, expectedHourEnds: three, since: before))
+        // stale records (written before the run started) don't count
+        XCTAssertFalse(RunStore.hasCompleteRun(dir: d, expectedHourEnds: both, since: Date().addingTimeInterval(3600)))
+        XCTAssertFalse(RunStore.hasCompleteRun(dir: d, expectedHourEnds: [], since: before))
     }
     func testHasFreshRecord() {
         let d = tmp()

@@ -1,6 +1,18 @@
 import Foundation
 
-public struct ClaudeOutcome: Sendable {
+public enum AnalysisTool: String, CaseIterable, Hashable, Sendable {
+    case claudeCode = "claudeCode"
+    case codex = "codex"
+
+    public var displayName: String {
+        switch self {
+        case .claudeCode: "Claude Code"
+        case .codex: "Codex"
+        }
+    }
+}
+
+public struct AnalysisOutcome: Sendable {
     public var ok: Bool
     public var exitCode: Int32
     public var timedOut: Bool
@@ -8,56 +20,104 @@ public struct ClaudeOutcome: Sendable {
     public var sessionId: String?
 }
 
-public struct ClaudeJob: Sendable {
+public typealias ClaudeOutcome = AnalysisOutcome
+
+public struct AnalysisJob: Sendable {
     let runner: any CommandRunning
     let serverRepoPath: String
-    public init(runner: any CommandRunning, serverRepoPath: String) {
-        self.runner = runner; self.serverRepoPath = serverRepoPath
+    let tool: AnalysisTool
+
+    public init(runner: any CommandRunning, serverRepoPath: String, tool: AnalysisTool = .claudeCode) {
+        self.runner = runner; self.serverRepoPath = serverRepoPath; self.tool = tool
     }
 
-    // headless 分析固定用 sonnet（每小时定时跑，sonnet 足够且更快更省）
-    static let args = ["-p", "--model", "sonnet", "--output-format", "json", "--permission-mode", "acceptEdits",
-                       "--allowedTools", "Bash", "Read", "Write", "Edit"]
+    static let claudeArgs = ["-p", "--model", "sonnet", "--output-format", "json", "--permission-mode", "acceptEdits",
+                             "--allowedTools", "Bash", "Read", "Write", "Edit"]
+    static func codexArgs(serverRepoPath: String) -> [String] {
+        ["--ask-for-approval", "never", "exec", "--cd", serverRepoPath, "--sandbox", "danger-full-access", "-"]
+    }
 
     /// The analysis prompt — shared by the headless run and the Terminal-visible run (TerminalLauncher).
     /// Scope is the hourly monitoring set: error classification + Slow Stream (with per-model slowLanes)
     /// + latency p95/p99. GA4/fixers are null. `trigger` selects the per-mode rules in SKILL.md.
+    /// `anchor` freezes the span at prompt-composition time: automatic runs cover the windowHours
+    /// complete clock hours ENDING at hourStart(anchor). The acceptance check (hasCompleteRun) uses
+    /// the SAME anchor, so a run that straddles an hour boundary can't be judged against a shifted span.
     public static func analysisPrompt(windowHours: Int, trigger: String) -> String {
+        analysisPrompt(windowHours: windowHours, trigger: trigger, tool: .claudeCode)
+    }
+
+    public static func analysisPrompt(windowHours: Int, trigger: String, tool: AnalysisTool, anchor: Date = Date()) -> String {
+        let toolInstructions = switch tool {
+        case .claudeCode:
+            "运行 inkpal-error-analysis skill"
+        case .codex:
+            "先完整读取并遵循 .claude/skills/inkpal-error-analysis/SKILL.md，然后按该 skill 执行分析"
+        }
+        let fmt = ISO8601DateFormatter()
+        let spanEnd = Scheduler.hourStart(anchor)
+        let spanStart = spanEnd.addingTimeInterval(TimeInterval(-3600 * windowHours))
+        let startUTC = fmt.string(from: spanStart), endUTC = fmt.string(from: spanEnd)
         let common = """
-        运行 inkpal-error-analysis skill 分析最近 \(windowHours) 小时的生产日志（trigger=\(trigger)）：\
+        \(toolInstructions) 分析生产日志（trigger=\(trigger)）：\
         按 SKILL.md 的定时范围做 error 分类 + Slow Stream（含 slowLanes 按模型分桶）+ 延迟分位 p95/p99，\
         GA4 与 fixers 置 null。务必按「结构化输出」节把结果写入 \
         ~/Library/Application Support/InkPalMonitor/runs/<id>.json。gcloud/bq 按 SKILL.md 的 NO_PROXY 约定调用。
         """
-        // id 约定（全系统一致）：id = 被分析自然小时的【起点】整点本地时间戳 YYYY-MM-DDTHH00，
-        // window.startUTC/endUTC = 该自然小时 [起点整点, 下一整点)。分析的是【已结束】的完整自然小时。
+        // ID convention: hourly IDs use the analyzed natural hour's local start timestamp
+        // (YYYY-MM-DDTHH00), and window.startUTC/endUTC cover [hour start, next hour).
+        let autoSpan = " 窗口已冻结为 \(startUTC) → \(endUTC)（最近 \(windowHours) 个已结束的完整自然小时）——"
+            + "直接把这两个值传给技能内脚本：python3 .claude/skills/inkpal-error-analysis/scripts/analyze_hourly.py"
+            + " --start \(startUTC) --end \(endUTC) --trigger \(trigger)，不要自己重新计算整点。"
         switch trigger {
         case "catchup":
-            return common + " 补抓模式：对最近 \(windowHours) 个**已结束的完整自然小时**，每个 [整点, 下一整点) 各写一份"
+            return common + autoSpan + " 补抓模式：每个 [整点, 下一整点) 各写一份"
                 + " RunRecord（window.hours=1、startUTC/endUTC 为该小时边界、id 为该小时**起点**整点 YYYY-MM-DDTHH00），"
-                + "共 \(windowHours) 份，不写 Obsidian。"
+                + "共 \(windowHours) 份，不写 Obsidian。可以一次拉取整个跨度的数据，但必须按小时拆分分类并分别写文件。"
         case "scheduled":
-            return common + " 定时小时运行：分析【刚结束】的那个完整自然小时 [上一整点, 当前整点)，window.hours=1、"
-                + "startUTC/endUTC 为该小时边界、id 为该小时**起点**整点 YYYY-MM-DDTHH00，只写一份 RunRecord，不写 Obsidian。"
+            if windowHours == 1 {
+                return common + autoSpan + " 定时小时运行：分析【刚结束】的那个完整自然小时，window.hours=1、"
+                    + "startUTC/endUTC 为该小时边界、id 为该小时**起点**整点 YYYY-MM-DDTHH00，只写一份 RunRecord，不写 Obsidian。"
+            }
+            return common + autoSpan + " 定时间隔运行：每个 [整点, 下一整点) 各写一份"
+                + " RunRecord（trigger=scheduled、window.hours=1、startUTC/endUTC 为该小时边界、id 为该小时**起点**整点 YYYY-MM-DDTHH00），"
+                + "共 \(windowHours) 份，不写 Obsidian。可以一次拉取整个跨度的数据，但必须按小时拆分分类并分别写文件。"
         default:
             return common + " 手动运行：window.hours=\(windowHours)、id=当前时间戳，写 RunRecord（trigger=manual）。"
         }
     }
-    public func runAnalysis(windowHours: Int, trigger: String, timeout: TimeInterval = Defaults.analysisTimeout) async -> ClaudeOutcome {
-        return await runClaude(Self.analysisPrompt(windowHours: windowHours, trigger: trigger), timeout: timeout)
+    public func runAnalysis(windowHours: Int, trigger: String, anchor: Date = Date(), timeout: TimeInterval = Defaults.analysisTimeout) async -> AnalysisOutcome {
+        let prompt = Self.analysisPrompt(windowHours: windowHours, trigger: trigger, tool: tool, anchor: anchor)
+        switch tool {
+        case .claudeCode:
+            return await runClaude(prompt, timeout: timeout)
+        case .codex:
+            return await runCodex(prompt, timeout: timeout)
+        }
     }
 
-    private func runClaude(_ prompt: String, timeout: TimeInterval) async -> ClaudeOutcome {
-        let r = await runner.run("claude", Self.args, stdin: prompt, cwd: serverRepoPath, timeout: timeout)
+    private func runClaude(_ prompt: String, timeout: TimeInterval) async -> AnalysisOutcome {
+        let r = await runner.run("claude", Self.claudeArgs, stdin: prompt, cwd: serverRepoPath, timeout: timeout)
         guard r.ok else {
-            return ClaudeOutcome(ok: false, exitCode: r.exitCode, timedOut: r.timedOut, resultText: r.stderr, sessionId: nil)
+            return AnalysisOutcome(ok: false, exitCode: r.exitCode, timedOut: r.timedOut, resultText: r.stderr, sessionId: nil)
         }
         struct Env: Decodable { let result: String?; let session_id: String?; let is_error: Bool? }
         if let env = try? JSONDecoder().decode(Env.self, from: Data(r.stdout.utf8)) {
             let ok = env.is_error != true
-            return ClaudeOutcome(ok: ok, exitCode: r.exitCode, timedOut: false,
-                                 resultText: env.result ?? "", sessionId: env.session_id)
+            return AnalysisOutcome(ok: ok, exitCode: r.exitCode, timedOut: false,
+                                   resultText: env.result ?? "", sessionId: env.session_id)
         }
-        return ClaudeOutcome(ok: true, exitCode: 0, timedOut: false, resultText: r.stdout, sessionId: nil)
+        return AnalysisOutcome(ok: true, exitCode: 0, timedOut: false, resultText: r.stdout, sessionId: nil)
+    }
+
+    private func runCodex(_ prompt: String, timeout: TimeInterval) async -> AnalysisOutcome {
+        let r = await runner.run("codex", Self.codexArgs(serverRepoPath: serverRepoPath), stdin: prompt, cwd: serverRepoPath, timeout: timeout)
+        guard r.ok else {
+            let text = r.stderr.isEmpty ? r.stdout : r.stderr
+            return AnalysisOutcome(ok: false, exitCode: r.exitCode, timedOut: r.timedOut, resultText: text, sessionId: nil)
+        }
+        return AnalysisOutcome(ok: true, exitCode: r.exitCode, timedOut: false, resultText: r.stdout, sessionId: nil)
     }
 }
+
+public typealias ClaudeJob = AnalysisJob

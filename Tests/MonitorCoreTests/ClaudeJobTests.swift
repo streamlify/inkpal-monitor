@@ -16,7 +16,7 @@ final class ClaudeJobTests: XCTestCase {
         XCTAssertEqual(c.exe, "claude"); XCTAssertEqual(c.cwd, "/repo")
         XCTAssertEqual(c.args.first, "-p")
         let mi = c.args.firstIndex(of: "--model")!
-        XCTAssertEqual(c.args[mi + 1], "sonnet")          // headless 分析固定用 sonnet
+        XCTAssertEqual(c.args[mi + 1], "sonnet")          // Headless Claude analysis stays on Sonnet.
         let oi = c.args.firstIndex(of: "--output-format")!
         XCTAssertEqual(c.args[oi + 1], "json")
         XCTAssertFalse(c.args.contains("--tools"))
@@ -25,6 +25,23 @@ final class ClaudeJobTests: XCTestCase {
         XCTAssertEqual(c.args[ai + 1], "Bash")
         XCTAssertTrue(c.args.contains("acceptEdits"))
         XCTAssertTrue(c.stdin!.contains("24"))
+    }
+
+    func testDefaultAnalysisToolPreferenceIsCodex() {
+        XCTAssertEqual(Defaults.analysisTool, .codex)
+    }
+
+    func testCodexAnalysisArgsAndPrompt() async {
+        let mock = MockCommandRunner(stdout: "done")
+        let job = AnalysisJob(runner: mock, serverRepoPath: "/repo", tool: .codex)
+        let o = await job.runAnalysis(windowHours: 1, trigger: "scheduled")
+        XCTAssertTrue(o.ok)
+        let c = mock.calls[0]
+        XCTAssertEqual(c.exe, "codex")
+        XCTAssertEqual(c.cwd, "/repo")
+        XCTAssertEqual(c.args, ["--ask-for-approval", "never", "exec", "--cd", "/repo", "--sandbox", "danger-full-access", "-"])
+        XCTAssertTrue(c.stdin!.contains(".claude/skills/inkpal-error-analysis/SKILL.md"))
+        XCTAssertTrue(c.stdin!.contains("RunRecord"))
     }
 
     func testIsErrorEnvelopeNotOk() async {
@@ -56,6 +73,28 @@ final class ClaudeJobTests: XCTestCase {
         let stdin = mock.calls[0].stdin!
         XCTAssertTrue(stdin.contains("不写 Obsidian"))
         XCTAssertTrue(stdin.contains("Slow Stream"))
+    }
+
+    // automatic prompts freeze the exact span at composition time and hand it to the script verbatim
+    func testPromptFreezesSpan() {
+        let f = ISO8601DateFormatter()
+        let anchor = f.date(from: "2026-06-17T12:34:56Z")!
+        let p = AnalysisJob.analysisPrompt(windowHours: 3, trigger: "catchup", tool: .claudeCode, anchor: anchor)
+        XCTAssertTrue(p.contains("--start 2026-06-17T09:00:00Z"))
+        XCTAssertTrue(p.contains("--end 2026-06-17T12:00:00Z"))
+        XCTAssertTrue(p.contains("--trigger catchup"))
+        XCTAssertTrue(p.contains("analyze_hourly.py"))
+    }
+
+    func testScheduledIntervalPromptSplitsByHour() async {
+        let mock = MockCommandRunner(stdout: envelope("ok"))
+        let job = ClaudeJob(runner: mock, serverRepoPath: "/r")
+        _ = await job.runAnalysis(windowHours: 4, trigger: "scheduled")
+        let stdin = mock.calls[0].stdin!
+        XCTAssertTrue(stdin.contains("定时间隔"))
+        XCTAssertTrue(stdin.contains("共 4 份"))
+        XCTAssertTrue(stdin.contains("按小时拆分"))
+        XCTAssertTrue(stdin.contains("trigger=scheduled"))
     }
 
     func testJobGateSerializes() async {

@@ -4,11 +4,17 @@ import MonitorCore
 
 struct SettingsView: View {
     @AppStorage("serverRepoPath") private var serverRepoPath = Defaults.serverRepoPath
+    @AppStorage("monitorIntervalHours") private var monitorIntervalHours = Defaults.monitorIntervalHours
     @State private var loginItem = SMAppService.mainApp.status == .enabled
     var body: some View {
         Form {
             Section("Monitoring") {
-                Text("分析每个整点自动运行一次，窗口为最近 1 小时（只看 Slow Stream 与 Error）。")
+                Picker("Monitor interval", selection: $monitorIntervalHours) {
+                    ForEach(Scheduler.allowedMonitorIntervals, id: \.self) { hours in
+                        Text("\(hours) hour\(hours == 1 ? "" : "s")").tag(hours)
+                    }
+                }
+                Text("00:00–08:00 自动暂停小时监控，并在 08:00 后一次性补齐缺失小时。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Server") {
@@ -24,6 +30,6 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 300)
+        .frame(width: 460, height: 340)
     }
 }

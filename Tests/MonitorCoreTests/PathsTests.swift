@@ -7,6 +7,7 @@ final class PathsTests: XCTestCase {
     }
     func testDefaults() {
         XCTAssertTrue(Defaults.serverRepoPath.hasSuffix("/writer/server"))
+        XCTAssertEqual(Defaults.monitorIntervalHours, 1)
         XCTAssertEqual(Defaults.analysisTimeout, 600)
     }
 }

@@ -9,6 +9,17 @@ struct MenuContent: View {
         Divider()
         Button("Open Dashboard") { state.openDashboard() }
         Divider()
+        Picker("Analysis Tool", selection: $state.analysisTool) {
+            ForEach(AnalysisTool.allCases, id: \.self) { tool in
+                Text(tool.displayName).tag(tool)
+            }
+        }
+        Picker("Interval", selection: $state.monitorIntervalHours) {
+            ForEach(Scheduler.allowedMonitorIntervals, id: \.self) { hours in
+                Text("\(hours)h").tag(hours)
+            }
+        }
+        Divider()
         Button("Analyze now (last 1h)") { state.runNow() }
         Button("Analyze in Terminal") { state.analyzeInTerminal() }
         Divider()

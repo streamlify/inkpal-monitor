@@ -51,15 +51,19 @@ public enum RunStore {
             attentionCount: (b.obj["attentionItems"] as? [Any])?.count ?? 0)
     }
 
-    /// End of the most recent SCHEDULED/CATCHUP hourly coverage (max window.endUTC among auto hourly runs).
-    /// This is "when the last scheduled analysis covered up to" — the catch-up span is [this, now]. Derived
-    /// from the records on disk (not a separate watermark), so a missed/failed run self-heals on the next tick.
-    /// Manual runs are ignored. nil = no scheduled hourly record yet.
-    public static func lastScheduledHourEnd(dir: URL) -> Date? {
+    /// Watermark for automatic hourly coverage: the point up to which scheduled/catchup records
+    /// cover the clock hours with no fillable gap. Normally the max window.endUTC among hourly
+    /// auto records; when hours are missing within the trailing 24h of that maximum (a partially
+    /// successful batch — e.g. 8 owed, only the last one written), returns the START of the oldest
+    /// such gap so the next tick re-owes and re-covers the missing hours. Gaps older than 24h
+    /// (beyond the catchup cap) or before the earliest record (pre-install history) are not
+    /// fillable and are ignored. Derived from the records on disk (not a separate watermark
+    /// state), so a missed/failed run self-heals on the next tick. Manual runs are ignored.
+    /// nil = no scheduled hourly record yet.
+    public static func scheduledCoverageWatermark(dir: URL) -> Date? {
         let fmt = ISO8601DateFormatter()
-        // files are id-sorted ascending; for hourly auto runs higher id ⇒ later endUTC, so the first match
-        // walking newest→oldest is the latest coverage.
-        for f in sortedJSONFiles(dir).reversed() {
+        var ends: Set<Date> = []
+        for f in sortedJSONFiles(dir) {
             guard let d = try? Data(contentsOf: f),
                   let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
             let trigger = obj["trigger"] as? String ?? ""
@@ -67,14 +71,48 @@ public enum RunStore {
             let window = obj["window"] as? [String: Any]
             let hours = (window?["hours"] as? NSNumber)?.doubleValue ?? 24
             guard hours <= 1, let endStr = window?["endUTC"] as? String, let end = fmt.date(from: endStr) else { continue }
-            return end
+            ends.insert(end)
         }
-        return nil
+        guard let latest = ends.max(), let earliest = ends.min() else { return nil }
+        var oldestGapEnd: Date?
+        // k ≤ 23, not 24: a gap ENDING at latest-24h needs coverage STARTING at latest-25h, which a
+        // 24h-capped catch-up anchored at "now" can never reach — flagging it would loop forever.
+        for k in 1...23 {
+            let candidate = latest.addingTimeInterval(TimeInterval(-3600 * k))
+            if candidate < earliest { break }   // pre-history: before monitoring began
+            if !ends.contains(candidate) { oldestGapEnd = candidate }
+        }
+        // A gap hour ENDING at oldestGapEnd means coverage stops at that hour's start.
+        return oldestGapEnd.map { $0.addingTimeInterval(-3600) } ?? latest
+    }
+
+    /// Acceptance check for an automatic batch that owed N specific clock hours: true only when
+    /// EVERY expected hour window has a fresh (mtime ≥ since), parseable, hourly record on disk.
+    /// hasFreshRecord's "at least one" is not enough for batches — a run that wrote only its last
+    /// hour would otherwise read as success while the earlier hours are silently lost (and the
+    /// max-endUTC watermark would advance past them forever).
+    public static func hasCompleteRun(dir: URL, expectedHourEnds: [Date], since: Date) -> Bool {
+        guard !expectedHourEnds.isEmpty else { return false }
+        let fmt = ISO8601DateFormatter()
+        var fresh: Set<Date> = []
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for f in files where f.pathExtension == "json" {
+            guard ((try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) >= since,
+                  let d = try? Data(contentsOf: f),
+                  let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                  let window = obj["window"] as? [String: Any],
+                  ((window["hours"] as? NSNumber)?.doubleValue ?? 24) <= 1,
+                  let endStr = window["endUTC"] as? String, let end = fmt.date(from: endStr) else { continue }
+            fresh.insert(end)
+        }
+        return expectedHourEnds.allSatisfy(fresh.contains)
     }
 
     /// True if any *.json record was written/modified at or after `since` AND parses as JSON — confirms a
     /// run actually produced a usable record (the dashboard skips unparseable files, so a fresh-but-corrupt
-    /// write shouldn't read as success). Robust to whichever id the run chose.
+    /// write shouldn't read as success). Robust to whichever id the run chose. Used for MANUAL runs,
+    /// whose window is not hour-aligned; automatic batches use hasCompleteRun.
     public static func hasFreshRecord(dir: URL, since: Date) -> Bool {
         let files = (try? FileManager.default.contentsOfDirectory(
             at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
