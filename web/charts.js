@@ -32,6 +32,10 @@ const CATS = [
   { key: "curly",      name: "Curly quote",       color: "#3fa9bd", match: /curly|弯引号|花引号/i },
   { key: "malformed",  name: "JSON 结构损坏",      color: "#8f8a3f", match: /未转义|结构损坏|结构破坏|无引号\s*key|裸引号|缺冒号|裸文本|unescaped|控制字符/i },
   { key: "filter",     name: "Content filter",     color: "#cf83c0", match: /content\s*filter|内容过滤|内容审查|filter/i },
+  { key: "oversize",   name: "Oversize 降级",      color: "#2f6f8f", match: /oversize|超限降级|降级到\s*pro.?free/i },
+  // BEFORE `empty` on purpose: any rewording toward "空 JSON（empty JSON）" must not
+  // get swallowed by the broader 空响应/empty rule below.
+  { key: "emptyJson",  name: "空 JSON 上屏",       color: "#7d3b2e", match: /空\s*json|裸\s*json|empty\s*json/i },
   { key: "empty",      name: "空响应",             color: "#6c7a93", match: /空响应|empty/i },
   { key: "benign",     name: "良性短回复",         color: "#c2a04f", match: /良性|短回复|benign/i },
   { key: "failover",   name: "限流 / fallback",   color: "#e0954a", match: /fallback|限流|rate\s*limit|429/i },
@@ -39,6 +43,13 @@ const CATS = [
 ];
 const ERR_CATS = CATS.slice(0, CATS.length - 1);   // the real categories (no "other")
 const catFor = (name) => CATS.find((c) => c.match.test(name || "")) || CATS[CATS.length - 1];
+const CAT_BY_KEY = CATS.reduce((m, c) => ((m[c.key] = c), m), {});
+// Resolve a RunRecord errorCategory to its canonical entry. `key` (written by
+// analyze_hourly.py) is authoritative and order-independent; the regex table above
+// stays as the fallback that keeps ~280 historical free-text names — written before
+// `key` existed — collapsing into the right family.
+const catForEntry = (entry) =>
+  (entry && CAT_BY_KEY[entry.key]) || catFor(entry && entry.name);
 
 // Slow Stream by-model palette — assigned to distinct model names in window order.
 const MODEL_PALETTE = ["#dd7059", "#4f86e0", "#8a78d6", "#3fa9bd", "#c2a04f", "#cf83c0", "#6c7a93", "#9aa0ac"];

@@ -127,15 +127,15 @@ const stampOf = (r) => { const u = startUTCof(r); return u ? localStamp(u) : (r.
 const trendWord = { up: "上升", down: "下降", flat: "持平", new: "新出现", gone: "消失", new_baseline: "基线" };
 const trendGlyph = { up: "↑", down: "↓", flat: "→", new: "✦", gone: "○", new_baseline: "·" };
 
-// known fixed category for a name, or null if it maps to none of the 7
-const knownCat = (name) => { const c = catFor(name); return c.key === "other" ? null : c; };
-// stable key for an error name: the known category key, else the raw name itself (so unmapped errors
+// known fixed category for an errorCategory entry, or null if it maps to none of the canonical set
+const knownCat = (entry) => { const c = catForEntry(entry); return c.key === "other" ? null : c; };
+// stable key for an entry: its canonical key, else the raw name itself (so unmapped errors
 // keep their real identity instead of collapsing into a vague "其他")
-const errKey = (name) => { const c = knownCat(name); return c ? c.key : (name || "未分类"); };
+const errKey = (entry) => { const c = knownCat(entry); return c ? c.key : ((entry && entry.name) || "未分类"); };
 // per-record {errKey: count}
 function mapErrs(run) {
   const errs = {};
-  (run.errorCategories || []).forEach((c) => { const k = errKey(c.name); errs[k] = (errs[k] || 0) + (c.count || 0); });
+  (run.errorCategories || []).forEach((c) => { const k = errKey(c); errs[k] = (errs[k] || 0) + (c.count || 0); });
   return errs;
 }
 const laneKey = (l) => l.model + (l.provider ? " / " + l.provider : "");
@@ -165,7 +165,7 @@ function extraColorMap() {
   const pal = pool.length ? pool : EXTRA_PALETTE;
   const m = {}; let n = 0;
   hourlyRuns().forEach((r) => (r.errorCategories || []).forEach((c) => {
-    if (knownCat(c.name)) return;
+    if (knownCat(c)) return;
     const key = c.name || "未分类";
     if (!(key in m)) m[key] = pal[n++ % pal.length];
   }));
@@ -179,8 +179,8 @@ function errSeriesActive(runs) {
   runs = runs || hourlyRuns();
   const total = {}, extra = [], seen = {}, ec = extraColorMap();
   runs.forEach((r) => (r.errorCategories || []).forEach((c) => {
-    const k = errKey(c.name); total[k] = (total[k] || 0) + (c.count || 0);
-    if (knownCat(c.name)) return;
+    const k = errKey(c); total[k] = (total[k] || 0) + (c.count || 0);
+    if (knownCat(c)) return;
     const key = c.name || "未分类";
     if (!seen[key]) { seen[key] = true; extra.push({ key, name: key, color: ec[key] }); }
   }));
@@ -212,7 +212,7 @@ function trgBadge(trigger) {
 // per-key colors, consistent with the error chart series (so report dots match the bars). Range-
 // independent: every canonical color + every all-time extra color, so any selected run's dots resolve.
 function errColorMap() { const m = {}; ERR_CATS.forEach((c) => (m[c.key] = c.color)); return Object.assign(m, extraColorMap()); }
-const errColorOf = (name, map) => map[errKey(name)] || "#9aa0aa";
+const errColorOf = (entry, map) => map[errKey(entry)] || "#9aa0aa";
 function modelColorMap() { const m = {}; modelSeries().forEach((s) => (m[s.key] = s.color)); return m; }
 
 const SLOW_ALERT_PER_H = 10;   // Slow Stream rate (per hour) that flags a run regardless of skill status
@@ -338,7 +338,7 @@ function runReport(run) {
   const catRows = cats.length ? cats.map((c) => {
     const attn = c.verdict === "needs_attention";
     return h("tr", {},
-      h("td", {}, h("span", { class: "cat-dot" }, h("span", { class: "d", style: `background:${errColorOf(c.name, cmap)}` }), c.name)),
+      h("td", {}, h("span", { class: "cat-dot" }, h("span", { class: "d", style: `background:${errColorOf(c, cmap)}` }), c.name)),
       h("td", { class: "num mono" }, String(c.count ?? 0)),
       h("td", { class: "num mono sub" }, fmt(c.ratePerHour) + "/h"),
       h("td", { class: "sub" }, (trendGlyph[c.trend] || "") + " " + (trendWord[c.trend] || c.trend || "")),
@@ -365,7 +365,10 @@ function runReport(run) {
   return h("div", { class: "card report" }, head,
     h("div", { class: "summary" },
       metric("状态", s.eff === "ok" ? "正常" : s.eff === "partial" ? "部分" : "需关注", tone),
-      metric("ERROR", s.errTotal),
+      // ERROR alone reads as scary or harmless depending on volume — pair it with the
+      // request denominator whenever traffic was captured.
+      metric("ERROR", run.traffic ? `${s.errTotal} / ${run.traffic.requests}` : String(s.errTotal)),
+      run.traffic ? metric("错误率", run.traffic.errorRatePct + "%") : null,
       metric("p95", fmt(s.p95) + "s"),
       metric("p99", fmt(s.p99) + "s"),
       metric("Slow Stream", s.slow + " 起", s.slowHigh ? "attention" : null),
@@ -376,7 +379,9 @@ function runReport(run) {
         h("th", { class: i === 1 || i === 2 || i === 5 ? "num" : "" }, t)))),
       h("tbody", {}, catRows)),
     h("div", { class: "subh" }, h("span", { class: "n mono" }, "②"), "延迟与 Slow Stream"),
-    h("p", { class: "rp-text" }, `p50 ${fmt(lat.p50s)}s / p95 ${fmt(lat.p95s)}s / p99 ${fmt(lat.p99s)}s · Slow Stream ${s.slow} 起。最慢 lane：`, h("code", {}, laneStr),
+    h("p", { class: "rp-text" }, `p50 ${fmt(lat.p50s)}s / p95 ${fmt(lat.p95s)}s / p99 ${fmt(lat.p99s)}s · Slow Stream ${s.slow} 起`
+      + (lat.slowNonStreamCount ? ` · 非流式慢调用 ${lat.slowNonStreamCount} 起（中位 ${fmt(lat.slowNonStreamMedianS)}s）` : "")
+      + "。最慢 lane：", h("code", {}, laneStr),
       lat.reading ? h("span", { class: "sub", style: "display:block;margin-top:5px" }, lat.reading) : ""),
     slowLanes.length ? h("div", { class: "lanes" }, slowLanes.map((l) =>
       h("span", { class: "lane" }, h("span", { class: "d", style: `background:${mmap[laneKey(l)] || "#9aa0ac"}` }), `${l.model}${l.provider ? " / " + l.provider : ""} ×${l.count}`))) : null,
