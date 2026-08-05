@@ -28,6 +28,16 @@ final class RunStoreTests: XCTestCase {
         let arr = try JSONSerialization.jsonObject(with: RunStore.aggregatedJSON(dir: d)) as! [[String: Any]]
         XCTAssertEqual(arr.count, 1)
     }
+    func testAggregationSkipsFutureWindow() throws {
+        let d = tmp()
+        let f = ISO8601DateFormatter()
+        let now = f.date(from: "2026-06-17T12:30:00Z")!
+        write(d, "past.json", #"{"id":"past","window":{"endUTC":"2026-06-17T12:00:00Z"}}"#)
+        write(d, "future.json", #"{"id":"future","window":{"endUTC":"2026-06-17T13:00:00Z"}}"#)
+        let data = RunStore.aggregatedJSON(dir: d, now: now)
+        let arr = try JSONSerialization.jsonObject(with: data) as! [[String: Any]]
+        XCTAssertEqual(arr.map { $0["id"] as? String }, ["past"])
+    }
     func testLatestSummary() {
         let d = tmp()
         write(d, "2026-06-12T1203.json", #"{"id":"2026-06-12T1203","status":"ok","window":{"hours":24},"attentionItems":[]}"#)
@@ -45,6 +55,16 @@ final class RunStoreTests: XCTestCase {
         XCTAssertEqual(s.id, "2026-06-16T2000")   // later endUTC wins despite earlier filename
         XCTAssertEqual(s.status, "attention"); XCTAssertEqual(s.attentionCount, 1)
     }
+    func testLatestSummarySkipsFutureWindow() {
+        let d = tmp()
+        let f = ISO8601DateFormatter()
+        let now = f.date(from: "2026-06-17T12:30:00Z")!
+        write(d, "past.json", #"{"id":"past","status":"attention","window":{"hours":1,"endUTC":"2026-06-17T12:00:00Z"},"attentionItems":["a"]}"#)
+        write(d, "future.json", #"{"id":"future","status":"ok","window":{"hours":1,"endUTC":"2026-06-17T13:00:00Z"},"attentionItems":[]}"#)
+        let summary = RunStore.latestRunSummary(dir: d, now: now)
+        XCTAssertEqual(summary?.id, "past")
+        XCTAssertEqual(summary?.status, "attention")
+    }
     func testWatermarkContiguousCoverage() {
         let d = tmp()
         // scheduled + catchup hourly runs → counted; manual + a longer-window run → ignored
@@ -55,6 +75,14 @@ final class RunStoreTests: XCTestCase {
         let f = ISO8601DateFormatter()
         XCTAssertEqual(RunStore.scheduledCoverageWatermark(dir: d), f.date(from: "2026-06-17T12:00:00Z"))  // contiguous → latest end; manual ignored
         XCTAssertNil(RunStore.scheduledCoverageWatermark(dir: tmp()))
+    }
+    func testWatermarkSkipsFutureWindow() {
+        let d = tmp()
+        let f = ISO8601DateFormatter()
+        let now = f.date(from: "2026-06-17T12:30:00Z")!
+        write(d, "past.json", #"{"id":"past","trigger":"scheduled","window":{"hours":1,"endUTC":"2026-06-17T12:00:00Z"}}"#)
+        write(d, "future.json", #"{"id":"future","trigger":"catchup","window":{"hours":1,"endUTC":"2026-06-17T13:00:00Z"}}"#)
+        XCTAssertEqual(RunStore.scheduledCoverageWatermark(dir: d, now: now), f.date(from: "2026-06-17T12:00:00Z"))
     }
     // partial batch: hours 10,11,12 owed but only 10 and 12 written → watermark stops at the gap start (11:00)
     func testWatermarkStopsAtGap() {

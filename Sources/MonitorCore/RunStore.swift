@@ -8,6 +8,17 @@ public struct RunSummary: Equatable, Sendable {
 }
 
 public enum RunStore {
+    private static func hasFutureWindow(
+        _ obj: [String: Any],
+        relativeTo now: Date,
+        formatter: ISO8601DateFormatter
+    ) -> Bool {
+        guard let window = obj["window"] as? [String: Any],
+              let endString = window["endUTC"] as? String,
+              let end = formatter.date(from: endString) else { return false }
+        return end > now
+    }
+
     /// Returns *.json files in `dir` sorted ascending by filename (which is timestamp-based).
     static func sortedJSONFiles(_ dir: URL) -> [URL] {
         let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
@@ -16,11 +27,14 @@ public enum RunStore {
 
     /// Concatenate each valid *.json file's raw bytes into one JSON array (no re-encode).
     /// Files that are not valid JSON objects are silently skipped.
-    public static func aggregatedJSON(dir: URL) -> Data {
+    public static func aggregatedJSON(dir: URL, now: Date = Date()) -> Data {
         var parts: [Data] = []
+        let formatter = ISO8601DateFormatter()
         for f in sortedJSONFiles(dir) {
             guard let d = try? Data(contentsOf: f),
-                  (try? JSONSerialization.jsonObject(with: d)) != nil else { continue }
+                  let parsed = try? JSONSerialization.jsonObject(with: d) else { continue }
+            if let obj = parsed as? [String: Any],
+               hasFutureWindow(obj, relativeTo: now, formatter: formatter) { continue }
             parts.append(d)
         }
         var out = Data("[".utf8)
@@ -32,11 +46,13 @@ public enum RunStore {
     /// Summary for the menu bar = the run with the most-recent COVERAGE (max window.endUTC), not the
     /// lexicographically-last filename. Hourly ids are the analyzed hour's start (minute 00), so a
     /// same-hour manual run (minute > 00) or a legacy file could otherwise out-sort a fresh hourly write.
-    public static func latestRunSummary(dir: URL) -> RunSummary? {
+    public static func latestRunSummary(dir: URL, now: Date = Date()) -> RunSummary? {
         var best: (key: String, obj: [String: Any], id: String)?
+        let formatter = ISO8601DateFormatter()
         for f in sortedJSONFiles(dir) {
             guard let d = try? Data(contentsOf: f),
                   let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
+            guard !hasFutureWindow(obj, relativeTo: now, formatter: formatter) else { continue }
             let id = obj["id"] as? String ?? f.deletingPathExtension().lastPathComponent
             // ISO8601 UTC strings compare lexicographically; fall back to id when window is absent
             let key = ((obj["window"] as? [String: Any])?["endUTC"] as? String) ?? id
@@ -60,7 +76,7 @@ public enum RunStore {
     /// fillable and are ignored. Derived from the records on disk (not a separate watermark
     /// state), so a missed/failed run self-heals on the next tick. Manual runs are ignored.
     /// nil = no scheduled hourly record yet.
-    public static func scheduledCoverageWatermark(dir: URL) -> Date? {
+    public static func scheduledCoverageWatermark(dir: URL, now: Date = Date()) -> Date? {
         let fmt = ISO8601DateFormatter()
         var ends: Set<Date> = []
         for f in sortedJSONFiles(dir) {
@@ -70,7 +86,10 @@ public enum RunStore {
             guard trigger == "scheduled" || trigger == "catchup" else { continue }
             let window = obj["window"] as? [String: Any]
             let hours = (window?["hours"] as? NSNumber)?.doubleValue ?? 24
-            guard hours <= 1, let endStr = window?["endUTC"] as? String, let end = fmt.date(from: endStr) else { continue }
+            guard hours <= 1,
+                  let endStr = window?["endUTC"] as? String,
+                  let end = fmt.date(from: endStr),
+                  end <= now else { continue }
             ends.insert(end)
         }
         guard let latest = ends.max(), let earliest = ends.min() else { return nil }
