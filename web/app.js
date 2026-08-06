@@ -540,4 +540,18 @@ function toggleTheme() {
   renderTopbar();
   render();
   initPush();   // fire-and-forget after first paint
+
+  /* Auto-refresh on return to foreground: an installed iOS PWA resumes from a snapshot without
+     reloading, and standalone mode has no address bar / pull-to-refresh — so re-fetch whenever the
+     app becomes visible again (also covers tapping a push). Throttled to skip rapid re-fires. */
+  let lastRefresh = Date.now();
+  async function refreshOnReturn() {
+    if (document.visibilityState === "hidden" || Date.now() - lastRefresh < 5000) return;
+    lastRefresh = Date.now();
+    await loadData();
+    renderTopbar();
+    render();
+  }
+  document.addEventListener("visibilitychange", refreshOnReturn);
+  window.addEventListener("pageshow", refreshOnReturn);
 })();
