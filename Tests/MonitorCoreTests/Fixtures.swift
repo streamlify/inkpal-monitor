@@ -1,6 +1,19 @@
 import Foundation
 @testable import MonitorCore
 
+final class MockHTTPClient: HTTPClient, @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var requests: [URLRequest] = []
+    var responses: [HTTPResponse]
+    init(_ responses: [HTTPResponse] = []) { self.responses = responses }
+    func send(_ request: URLRequest) async throws -> HTTPResponse {
+        lock.withLock {
+            requests.append(request)
+            return responses.isEmpty ? HTTPResponse(status: 200, body: Data()) : responses.removeFirst()
+        }
+    }
+}
+
 final class MockCommandRunner: CommandRunning, @unchecked Sendable {
     struct Call { let exe: String; let args: [String]; let stdin: String?; let cwd: String? }
     private let lock = NSLock()

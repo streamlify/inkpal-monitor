@@ -128,6 +128,20 @@ public enum RunStore {
         return expectedHourEnds.allSatisfy(fresh.contains)
     }
 
+    /// Raw bytes of every parseable *.json record modified at/after `since` — the records a run just
+    /// wrote, for publishing to the remote store. Same freshness+parseable filter as hasFreshRecord.
+    public static func recordsModified(dir: URL, since: Date) -> [Data] {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        return files.compactMap { f -> Data? in
+            guard f.pathExtension == "json",
+                  ((try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) >= since,
+                  let d = try? Data(contentsOf: f),
+                  (try? JSONSerialization.jsonObject(with: d)) != nil else { return nil }
+            return d
+        }
+    }
+
     /// True if any *.json record was written/modified at or after `since` AND parses as JSON — confirms a
     /// run actually produced a usable record (the dashboard skips unparseable files, so a fresh-but-corrupt
     /// write shouldn't read as success). Robust to whichever id the run chose. Used for MANUAL runs,

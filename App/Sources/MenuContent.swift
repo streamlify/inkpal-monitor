@@ -8,6 +8,9 @@ struct MenuContent: View {
         Text(state.summary).onAppear { state.acknowledge() }
         Divider()
         Button("Open Dashboard") { state.openDashboard() }
+        if state.cloudDashboardURL != nil {
+            Button("Open Cloud Dashboard") { state.openCloudDashboard() }
+        }
         Divider()
         Picker("Analysis Tool", selection: $state.analysisTool) {
             ForEach(AnalysisTool.allCases, id: \.self) { tool in

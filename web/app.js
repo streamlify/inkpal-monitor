@@ -95,14 +95,78 @@ function sampleRuns() {
 }
 
 /* ------------------------------- data load ------------------------------- */
+const CFG = self.INKPAL_CONFIG || {};
+const dbBase = () => ((CFG.firebase && CFG.firebase.databaseURL) || "").replace(/\/$/, "");
+const configured = (v) => v && !String(v).includes("REPLACE_ME");
+
 async function tryFetch(url) {
   try { const r = await fetch(url, { cache: "no-store" }); if (r.ok) { const d = await r.json(); if (Array.isArray(d)) return d; } } catch (e) {}
   return null;
 }
+// parsed JSON of any shape (RTDB returns an object keyed by id), or null
+async function tryFetchJSON(url) {
+  try { const r = await fetch(url, { cache: "no-store" }); if (r.ok) return await r.json(); } catch (e) {}
+  return null;
+}
 async function loadData() {
-  const runs = await tryFetch("/api/runs.json");
+  let runs = null;
+  const base = dbBase();
+  if (configured(base)) {
+    const d = await tryFetchJSON(base + "/runs.json");   // RTDB: {id: record} | array | null
+    if (d && typeof d === "object") runs = Array.isArray(d) ? d : Object.values(d);
+  }
+  if (!runs) runs = await tryFetch("/api/runs.json");    // local dev server fallback
   if (runs && runs.length) { state.runs = runs; state.source = "live"; }
   else { state.runs = sampleRuns(); state.source = "sample"; }
+}
+
+/* ------------------------ access gate + push ---------------------------- */
+// Client-side password gate — UI-only (the RTDB read URL is world-readable). Unset password
+// (or "REPLACE_ME") disables the gate for local/dev.
+function passwordGate() {
+  const pw = CFG.dashboardPassword;
+  if (!configured(pw)) return true;
+  // cache is bound to the current password → changing the password re-locks every device
+  try { if (localStorage.getItem("sm-authed") === pw) return true; } catch (e) {}
+  if (window.prompt("请输入访问口令") === pw) {
+    try { localStorage.setItem("sm-authed", pw); } catch (e) {}
+    return true;
+  }
+  return false;
+}
+
+const pushConfigured = () => "serviceWorker" in navigator && typeof firebase !== "undefined"
+  && "Notification" in window && configured(CFG.vapidPublicKey) && configured(dbBase());
+
+// Register the FCM service worker, get this device's token, and write it to RTDB /pushTokens so the
+// Mac app can push threshold alerts here. Assumes notification permission is already granted.
+async function registerPushToken() {
+  const reg = await navigator.serviceWorker.register("/firebase-messaging-sw.js");
+  if (!firebase.apps.length) firebase.initializeApp(CFG.firebase);
+  const token = await firebase.messaging().getToken({ vapidKey: CFG.vapidPublicKey, serviceWorkerRegistration: reg });
+  if (token) await fetch(dbBase() + "/pushTokens/" + encodeURIComponent(token) + ".json",
+    { method: "PUT", headers: { "Content-Type": "application/json" }, body: "true" });
+}
+
+// iOS delivers Web Push only to a home-screen-installed PWA, and its permission prompt must be
+// triggered by a user gesture — so when permission isn't decided yet, surface a button and request
+// inside its click handler; when already granted, register silently on load.
+async function initPush() {
+  if (!pushConfigured()) return;
+  if (Notification.permission === "granted") { try { await registerPushToken(); } catch (e) { console.warn("push register failed", e); } return; }
+  if (Notification.permission === "denied") return;
+  showEnablePushButton();
+}
+
+function showEnablePushButton() {
+  if (document.getElementById("enable-push")) return;
+  const btn = h("button", { id: "enable-push", class: "enable-push", onclick: async () => {
+    try {
+      if ((await Notification.requestPermission()) === "granted") await registerPushToken();
+    } catch (e) { console.warn("push enable failed", e); }
+    btn.remove();
+  } }, "🔔 启用手机推送");
+  document.body.append(btn);
 }
 
 /* --------------------------- record helpers ------------------------------ */
@@ -468,7 +532,12 @@ function toggleTheme() {
 (async function () {
   try { const saved = localStorage.getItem("sm-theme"); if (saved) document.documentElement.setAttribute("data-theme", saved);
     else if (matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.setAttribute("data-theme", "dark"); } catch (e) {}
+  if (!passwordGate()) {
+    app().innerHTML = '<div style="padding:48px;text-align:center;color:var(--sub)">口令错误，刷新页面重试。</div>';
+    return;
+  }
   await loadData();
   renderTopbar();
   render();
+  initPush();   // fire-and-forget after first paint
 })();

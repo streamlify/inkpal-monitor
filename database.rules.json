@@ -1,0 +1,12 @@
+{
+  "rules": {
+    "runs": {
+      ".read": true,
+      ".write": false
+    },
+    "pushTokens": {
+      ".read": false,
+      ".write": true
+    }
+  }
+}

@@ -168,3 +168,12 @@ main { max-width: 1234px; margin: 0 auto; padding: 18px 24px 60px; display: flex
 .empty .ic { width: 60px; height: 60px; border-radius: 16px; background: var(--inset); display: grid; place-items: center; margin-bottom: 20px; }
 .empty h2 { font-size: 18px; margin: 0; }
 .empty p { font-size: 13px; color: var(--sub); max-width: 420px; margin: 7px 0 0; }
+
+/* ---------- enable-push floating button (Web Push opt-in, needs a user gesture) ---------- */
+.enable-push {
+  position: fixed; right: 18px; bottom: 18px; z-index: 50;
+  padding: 10px 16px; border-radius: 22px; border: 1px solid var(--border);
+  background: var(--accent); color: #fff; font-size: 13px; font-weight: 600;
+  cursor: pointer; box-shadow: var(--shadow);
+}
+.enable-push:hover { filter: brightness(1.05); }

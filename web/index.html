@@ -5,10 +5,19 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>InkPal Monitor</title>
 <link rel="stylesheet" href="style.css" />
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="apple-touch-icon" href="apple-touch-icon.png" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="InkPal" />
+<meta name="theme-color" content="#0f1115" />
 </head>
 <body>
 <div class="topbar" id="topbar"></div>
 <main id="app"></main>
+<script src="firebase-config.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging-compat.js"></script>
 <script src="charts.js"></script>
 <script src="app.js"></script>
 </body>

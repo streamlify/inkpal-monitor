@@ -4,3 +4,8 @@ __pycache__/
 .build/
 DerivedData/
 web/api/
+# Firebase: deploy cache + service-account private keys + real web config (never commit)
+.firebase/
+*serviceaccount*.json
+*service-account*.json
+web/firebase-config.js

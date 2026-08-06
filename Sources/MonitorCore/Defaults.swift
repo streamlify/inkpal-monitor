@@ -7,4 +7,11 @@ public enum Defaults {
     /// The only account with log-view access to powerful-vertex-383101; the active gcloud account
     /// can silently be a different login (FatSecret work), so every gcloud call must pin it.
     public static let gcloudAccount = "webmeldev@gmail.com"
+
+    // Cloud sync + push (empty = disabled until configured in Settings). See RemotePublisher.
+    public static let databaseURL = ""            // https://<proj>-default-rtdb.firebaseio.com
+    public static let firebaseProjectId = ""      // Firebase/GCP project id (for FCM v1)
+    public static let serviceAccountEmail = ""    // SA activated via `gcloud auth activate-service-account`
+    public static let dashboardURL = ""           // Firebase Hosting URL, deep-linked from the push
+    public static let errorThreshold = 20         // total errors in a record that trips a push
 }

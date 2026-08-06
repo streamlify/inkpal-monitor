@@ -22,6 +22,14 @@ final class AppState {
         set { monitorIntervalHoursRaw = Scheduler.allowedMonitorIntervals.contains(newValue) ? newValue : Defaults.monitorIntervalHours }
     }
 
+    // Cloud sync + push — shared UserDefaults keys with SettingsView; empty config → sync no-ops.
+    @ObservationIgnored @AppStorage("cloudSyncEnabled") private var cloudSyncEnabled = false
+    @ObservationIgnored @AppStorage("databaseURL") private var databaseURL = Defaults.databaseURL
+    @ObservationIgnored @AppStorage("firebaseProjectId") private var firebaseProjectId = Defaults.firebaseProjectId
+    @ObservationIgnored @AppStorage("serviceAccountEmail") private var serviceAccountEmail = Defaults.serviceAccountEmail
+    @ObservationIgnored @AppStorage("dashboardURL") var dashboardURL = Defaults.dashboardURL
+    @ObservationIgnored @AppStorage("errorThreshold") private var errorThreshold = Defaults.errorThreshold
+
     @ObservationIgnored private let gate = JobGate()
     @ObservationIgnored private var server: APIServer?
     @ObservationIgnored private var timer: Timer?
@@ -96,8 +104,10 @@ final class AppState {
     func runNow() { run(hours: 1, trigger: "manual") }
     // open a visible Terminal running the analysis live (decoupled from the headless gate; skill writes the RunRecord)
     func analyzeInTerminal() { TerminalLauncher.analyze(hours: 1, repoPath: serverRepoPath, tool: analysisTool) }
-    var dashboardURL: URL? { serverPort.map { URL(string: "http://127.0.0.1:\($0)/")! } }
-    func openDashboard() { if let u = dashboardURL { NSWorkspace.shared.open(u) } }
+    var localDashboardURL: URL? { serverPort.map { URL(string: "http://127.0.0.1:\($0)/")! } }
+    func openDashboard() { if let u = localDashboardURL { NSWorkspace.shared.open(u) } }
+    var cloudDashboardURL: URL? { dashboardURL.isEmpty ? nil : URL(string: dashboardURL) }
+    func openCloudDashboard() { if let u = cloudDashboardURL { NSWorkspace.shared.open(u) } }
 
     private func run(hours: Int, trigger: String) {
         guard phase != .running else {
@@ -132,7 +142,22 @@ final class AppState {
                 wrote = RunStore.hasCompleteRun(dir: Paths.runsDir, expectedHourEnds: expected, since: started)
             }
             refreshSummary(jobOK: o.ok && wrote)
+            if wrote { await publishToCloud(since: started) }
         }
+    }
+
+    /// Publish the records this run wrote to Firebase RTDB and push a threshold alert if any trips.
+    /// Best-effort and gated on Settings being configured — never affects the local analysis flow.
+    private func publishToCloud(since: Date) async {
+        let config = RemotePublisher.Config(
+            databaseURL: databaseURL, projectId: firebaseProjectId,
+            serviceAccountEmail: serviceAccountEmail, dashboardURL: dashboardURL)
+        guard cloudSyncEnabled, config.isConfigured else { return }
+        let records = RunStore.recordsModified(dir: Paths.runsDir, since: since)
+        let publisher = RemotePublisher(
+            config: config,
+            runner: ProcessCommandRunner(extraEnv: ProcessCommandRunner.gcloudEnv, registry: .shared))
+        await publisher.sync(recordJSONs: records, threshold: AlertThreshold(errorCount: errorThreshold))
     }
 
     func refreshSummary(jobOK: Bool = true) {
