@@ -12,6 +12,7 @@ targets:
       - path: ../web
         type: folder
         buildPhase: resources
+    scheme: {}   # shared scheme so `xcodebuild -scheme InkPalMonitor` builds the MonitorCore package too
     dependencies:
       - package: MonitorCore
         product: MonitorCore
