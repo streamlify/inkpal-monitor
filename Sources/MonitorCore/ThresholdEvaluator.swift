@@ -22,7 +22,10 @@ public struct Alert: Sendable, Equatable {
 
 public enum ThresholdEvaluator {
     static func errorTotal(_ record: [String: Any]) -> Int {
+        // Warnings (retry-absorbed / no user impact) don't count; a missing severity is a
+        // pre-severity historical record and counts as error.
         (record["errorCategories"] as? [[String: Any]] ?? [])
+            .filter { ($0["severity"] as? String) != "warning" }
             .reduce(0) { $0 + (($1["count"] as? NSNumber)?.intValue ?? 0) }
     }
 

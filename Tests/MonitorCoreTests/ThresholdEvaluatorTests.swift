@@ -59,4 +59,16 @@ final class ThresholdEvaluatorTests: XCTestCase {
         let jsons = try [record(errors: [1]), record(errors: [2])].map { try JSONSerialization.data(withJSONObject: $0) }
         XCTAssertNil(ThresholdEvaluator.worstAlert(recordJSONs: jsons, threshold: threshold))
     }
+
+    func testSeverityFiltersWarningsFromErrorTotal() {
+        // warning 80 excluded, error 2 + no-severity 3 (treated as error) = 5
+        var r = record(status: "ok", errors: [])
+        r["errorCategories"] = [
+            ["name": "cat", "count": 80, "severity": "warning"],
+            ["name": "cat", "count": 2, "severity": "error"],
+            ["name": "cat", "count": 3],
+        ]
+        XCTAssertNil(ThresholdEvaluator.evaluate(record: r, threshold: AlertThreshold(errorCount: 10)))
+        XCTAssertNotNil(ThresholdEvaluator.evaluate(record: r, threshold: AlertThreshold(errorCount: 5)))
+    }
 }

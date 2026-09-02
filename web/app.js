@@ -20,7 +20,7 @@ const fmt = (n) => (n == null ? "—" : Math.round(n * 10) / 10);
 function svgBox(markup) { const d = h("div"); d.innerHTML = markup; return d; }
 
 /* ------------------------------- app state ------------------------------- */
-const state = { range: "1D", type: "bar", selRun: null, errEmph: null, slowEmph: null, reportCollapsed: false, runs: [], source: "sample", scroll: {} };
+const state = { range: "1D", type: "bar", selRun: null, errEmph: null, warnEmph: null, slowEmph: null, reportCollapsed: false, runs: [], source: "sample", scroll: {} };
 
 /* ===================== seeded hourly sample data (dev) =================== */
 function mulberry32(a) {
@@ -239,16 +239,20 @@ function extraColorMap() {
 // canonical families that occur in those runs (zero-count families dropped so the legend stays short)
 // + a distinct named series for EACH unmapped name — every error shows its real name, nothing hidden
 // behind a vague "其他".
-function errSeriesActive(runs) {
+// sev: "error" | "warning" — unmapped (extra) names resolve to "error" via sevOf's own fallback
+// (the catch-all "other" bucket carries no sev), so they only ever surface in the error-scoped call.
+function errSeriesActive(runs, sev) {
   runs = runs || hourlyRuns();
+  sev = sev || "error";
   const total = {}, extra = [], seen = {}, ec = extraColorMap();
   runs.forEach((r) => (r.errorCategories || []).forEach((c) => {
+    if (sevOf(c) !== sev) return;
     const k = errKey(c); total[k] = (total[k] || 0) + (c.count || 0);
     if (knownCat(c)) return;
     const key = c.name || "未分类";
     if (!seen[key]) { seen[key] = true; extra.push({ key, name: key, color: ec[key] }); }
   }));
-  return ERR_CATS.filter((c) => (total[c.key] || 0) > 0).concat(extra);
+  return ERR_CATS.filter((c) => (c.sev || "error") === sev && (total[c.key] || 0) > 0).concat(extra);
 }
 
 function errChartData(bk, series) { return bk.map((b) => { const segs = {}; b.runs.forEach((r) => { const e = mapErrs(r); series.forEach((c) => segs[c.key] = (segs[c.key] || 0) + (e[c.key] || 0)); }); return { label: b.label, segs }; }); }
@@ -286,8 +290,10 @@ function runStats(run) {
   const slow = lat.slowStreamCount ?? 0;
   const slowHigh = slow / Math.max(hours, 1) >= SLOW_ALERT_PER_H;
   const status = run.status || "ok";
+  const cats = run.errorCategories || [];
   return {
-    errTotal: (run.errorCategories || []).reduce((a, c) => a + (c.count || 0), 0),
+    errTotal: cats.reduce((a, c) => a + (sevOf(c) === "error" ? (c.count || 0) : 0), 0),
+    warnTotal: cats.reduce((a, c) => a + (sevOf(c) === "warning" ? (c.count || 0) : 0), 0),
     p95: lat.p95s, p99: lat.p99s, slow, slowHigh,
     attn: (run.attentionItems || []).length, status,
     // effective health for the icon: errors (skill status) OR a slow-stream spike → attention
@@ -318,6 +324,8 @@ function runCard(run, selected) {
     h("div", { class: "rc-row" },
       h("span", { class: "v mono", style: s.errTotal ? "" : "color:var(--sub)" }, String(s.errTotal)),
       h("span", { class: "u" }, "错误"),
+      h("span", { class: "v mono", style: "color:var(--sub)" }, String(s.warnTotal)),
+      h("span", { class: "u" }, "警告"),
       s.attn ? h("span", { class: "rc-attn" }, `${s.attn} 关注`) : null),
     h("div", { class: "rc-row" },
       h("span", { class: "v mono slow" + (s.slowHigh ? " hot" : "") }, String(s.slow)),
@@ -396,10 +404,12 @@ function runReport(run) {
   const s = runStats(run), lat = run.latency || {};
   const cmap = errColorMap(), mmap = modelColorMap();
   const tone = s.eff === "ok" ? "ok" : s.eff === "partial" ? "warn" : "attention";
-  const cats = (run.errorCategories || []).slice().sort((a, b) => (b.count || 0) - (a.count || 0));
+  const allCats = (run.errorCategories || []).slice().sort((a, b) => (b.count || 0) - (a.count || 0));
+  const errCats = allCats.filter((c) => sevOf(c) === "error");
+  const warnCats = allCats.filter((c) => sevOf(c) === "warning");
   const metric = (l, v, t) => h("div", { class: "sm-cell" }, h("div", { class: "l" }, l),
     h("div", { class: "v mono", style: t ? `color:var(--${t})` : "" }, String(v)));
-  const catRows = cats.length ? cats.map((c) => {
+  const catRow = (c) => {
     const attn = c.verdict === "needs_attention";
     return h("tr", {},
       h("td", {}, h("span", { class: "cat-dot" }, h("span", { class: "d", style: `background:${errColorOf(c, cmap)}` }), c.name)),
@@ -408,7 +418,11 @@ function runReport(run) {
       h("td", { class: "sub" }, (trendGlyph[c.trend] || "") + " " + (trendWord[c.trend] || c.trend || "")),
       h("td", { class: "sub" }, c.userImpact || "—"),
       h("td", { class: "num", style: `color:var(--${attn ? "attention" : "ok"});font-weight:600` }, attn ? "需关注" : "stable"));
-  }) : [h("tr", {}, h("td", { colspan: "6", class: "sub" }, "本次无错误"))];
+  };
+  const catTable = (cats, emptyLabel) => h("table", { class: "rp-table" },
+    h("thead", {}, h("tr", {}, ["类别", "数量", "频率", "趋势", "用户影响", "判定"].map((t, i) =>
+      h("th", { class: i === 1 || i === 2 || i === 5 ? "num" : "" }, t)))),
+    h("tbody", {}, cats.length ? cats.map(catRow) : [h("tr", {}, h("td", { colspan: "6", class: "sub" }, emptyLabel))]));
   const slowLanes = (lat.slowLanes || []).filter((l) => l.count);
   const laneStr = lat.slowestLane ? `${lat.slowestLane.model} / ${lat.slowestLane.provider} @ ${lat.slowestLane.tps} TPS${lat.slowestLane.durationS ? "，" + lat.slowestLane.durationS + "s" : ""}` : "无";
   const collapsed = state.reportCollapsed;
@@ -421,7 +435,7 @@ function runReport(run) {
       h("span", { class: "dt" }, stampOf(run)),
       h("span", { class: "badge-window" }, ((run.window && run.window.hours) || 1) + "h"),
       h("span", { class: "badge-trigger" }, triggerLabel[run.trigger] || run.trigger || ""),
-      collapsed ? h("span", { class: "rp-mini mono" }, `ERROR ${s.errTotal} · p95 ${fmt(s.p95)}s · slow ${s.slow}${s.attn ? " · " + s.attn + " 关注" : ""}`) : null),
+      collapsed ? h("span", { class: "rp-mini mono" }, `ERROR ${s.errTotal} · WARN ${s.warnTotal} · p95 ${fmt(s.p95)}s · slow ${s.slow}${s.attn ? " · " + s.attn + " 关注" : ""}`) : null),
     h("div", { class: "rp-right" }, run.revision && h("span", { class: "rev mono" }, run.revision), copyId(run.id)));
 
   if (collapsed) return h("div", { class: "card report collapsed" }, head);
@@ -432,28 +446,30 @@ function runReport(run) {
       // ERROR alone reads as scary or harmless depending on volume — pair it with the
       // request denominator whenever traffic was captured.
       metric("ERROR", run.traffic ? `${s.errTotal} / ${run.traffic.requests}` : String(s.errTotal)),
-      run.traffic ? metric("错误率", run.traffic.errorRatePct + "%") : null,
+      metric("WARNING", String(s.warnTotal)),
+      // recomputed from the error-only total: records written before `severity` existed store an
+      // errorRatePct that still includes warnings, and the RTDB copies never get re-backfilled.
+      run.traffic ? metric("错误率", (run.traffic.requests ? Math.round(s.errTotal / run.traffic.requests * 100000) / 1000 : run.traffic.errorRatePct) + "%") : null,
       metric("p95", fmt(s.p95) + "s"),
       metric("p99", fmt(s.p99) + "s"),
       metric("Slow Stream", s.slow + " 起", s.slowHigh ? "attention" : null),
       metric("需关注", s.attn + " 项", s.attn ? "attention" : "ok")),
     h("div", { class: "subh" }, h("span", { class: "n mono" }, "①"), "错误分类"),
-    h("table", { class: "rp-table" },
-      h("thead", {}, h("tr", {}, ["类别", "数量", "频率", "趋势", "用户影响", "判定"].map((t, i) =>
-        h("th", { class: i === 1 || i === 2 || i === 5 ? "num" : "" }, t)))),
-      h("tbody", {}, catRows)),
-    h("div", { class: "subh" }, h("span", { class: "n mono" }, "②"), "延迟与 Slow Stream"),
+    catTable(errCats, "本次无错误"),
+    h("div", { class: "subh" }, h("span", { class: "n mono" }, "②"), "警告（已兜住 / 无用户影响）"),
+    catTable(warnCats, "本次无警告"),
+    h("div", { class: "subh" }, h("span", { class: "n mono" }, "③"), "延迟与 Slow Stream"),
     h("p", { class: "rp-text" }, `p50 ${fmt(lat.p50s)}s / p95 ${fmt(lat.p95s)}s / p99 ${fmt(lat.p99s)}s · Slow Stream ${s.slow} 起`
       + (lat.slowNonStreamCount ? ` · 非流式慢调用 ${lat.slowNonStreamCount} 起（中位 ${fmt(lat.slowNonStreamMedianS)}s）` : "")
       + "。最慢 lane：", h("code", {}, laneStr),
       lat.reading ? h("span", { class: "sub", style: "display:block;margin-top:5px" }, lat.reading) : ""),
     slowLanes.length ? h("div", { class: "lanes" }, slowLanes.map((l) =>
       h("span", { class: "lane" }, h("span", { class: "d", style: `background:${mmap[laneKey(l)] || "#9aa0ac"}` }), `${l.model}${l.provider ? " / " + l.provider : ""} ×${l.count}`))) : null,
-    h("div", { class: "subh" }, h("span", { class: "n mono" }, "③"), "需关注"),
+    h("div", { class: "subh" }, h("span", { class: "n mono" }, "④"), "需关注"),
     (run.attentionItems || []).length
       ? h("ul", { class: "rp-list" }, run.attentionItems.map((t) => h("li", {}, typeof t === "string" ? t : t.text)))
       : h("p", { class: "sub", style: "margin:0" }, "无"),
-    h("div", { class: "subh" }, h("span", { class: "n mono" }, "④"), "与上期对比"),
+    h("div", { class: "subh" }, h("span", { class: "n mono" }, "⑤"), "与上期对比"),
     h("p", { class: "rp-text sub", style: "margin:0" }, run.comparisonNote || "—"));
 }
 
@@ -464,11 +480,14 @@ function graphsBlock() {
   const graphW = Math.max(W, 360);
   const minSlot = state.range === "1D" ? 54 : state.range === "30D" ? 42 : 0;
   const models = modelSeries();
-  const eseries = errSeriesActive(bk.flatMap((b) => b.runs));   // scope error series to the runs actually plotted
-  const errEmph = state.errEmph;
+  const runsInView = bk.flatMap((b) => b.runs);                 // scope error/warning series to the runs actually plotted
+  const eseries = errSeriesActive(runsInView, "error");
+  const wseries = errSeriesActive(runsInView, "warning");
+  const errEmph = state.errEmph, warnEmph = state.warnEmph;
   const toggle = seg([{ l: "Bar", v: "bar" }, { l: "Line", v: "line" }], state.type, (v) => { state.type = v; render(); });
   // click a category in the legend to toggle highlighting it (independent per chart)
   const errPick = (k) => { state.errEmph = state.errEmph === k ? null : k; render(); };
+  const warnPick = (k) => { state.warnEmph = state.warnEmph === k ? null : k; render(); };
   const slowPick = (k) => { state.slowEmph = state.slowEmph === k ? null : k; render(); };
 
   function panel(title, markup, legendItems, emph, withToggle, onPick) {
@@ -490,6 +509,12 @@ function graphsBlock() {
     panel(`${rangeLabel} · 错误按类型分色堆叠`,
       breakdownChart(errChartData(bk, eseries), eseries, { type: state.type, dark: dark(), emphasizeKey: errEmph, graphW, minSlot, h: 240, scrollKey: "err" }),
       eseries, errEmph, true, errPick),
+    h("div", { class: "panel-sep" }),
+    h("div", { class: "sub-head" }, h("span", { class: "t" }, "警告"), h("span", { class: "hint" }, "retry 兜住 / 无用户影响 · 不计入错误数")),
+    panel(`${rangeLabel} · 警告按类型分色堆叠`,
+      wseries.length ? breakdownChart(errChartData(bk, wseries), wseries, { type: state.type, dark: dark(), emphasizeKey: warnEmph, graphW, minSlot, h: 200, scrollKey: "warn" })
+        : `<div class="empty-mini">本期无警告</div>`,
+      wseries.length ? wseries : null, warnEmph, false, wseries.length ? warnPick : null),
     h("div", { class: "panel-sep" }),
     h("div", { class: "sub-head" }, h("span", { class: "t" }, "Slow Stream"), h("span", { class: "hint" }, "按慢速模型分色 · 点击图例高亮")),
     panel(`${rangeLabel} · Slow Stream 按慢速模型分色`,

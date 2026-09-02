@@ -24,21 +24,24 @@ const sem = (k, dark) => (SEMANTIC[k] || SEMANTIC.ok)[dark ? "dark" : "light"];
 const CATS = [
   { key: "variantD",   name: "变体 D",            color: "#4f86e0", match: /变体\s*d|variant\s*d/i },
   { key: "storykey",   name: "story 错键/字段错位", color: "#dd7059", match: /错键|键错位|错位|story.?key|wrong.?key|reply.?newsummary|必填空|必需字段空|字段空|缺必填|reply\s*[空缺]|缺对白|description|roleplay\s*reply/i },
-  { key: "stamp",      name: "时钟漂移 stamp",     color: "#7a6fd0", match: /invalid[\s_]*stamp|时钟漂移/i },
+  { key: "stamp",      name: "时钟漂移 stamp",     color: "#7a6fd0", match: /invalid[\s_]*stamp|时钟漂移/i, sev: "warning" },
   { key: "cb",         name: "CB 降权/候选不足",   color: "#a85f7a", match: /\bcb\b|断路|降权|候选全低|低于阈值/i },
   { key: "loop",       name: "degenerate loop",   color: "#3fae8f", match: /degenerate\s*loop|死循环/i },
   { key: "ctxlimit",   name: "上下文超限",         color: "#5f93a8", match: /上下文超限|context.*limit|token\s*上限|超长/i },
   { key: "truncation", name: "Provider 硬截断",    color: "#8a78d6", match: /硬截断|截断|truncat/i },
   { key: "curly",      name: "Curly quote",       color: "#3fa9bd", match: /curly|弯引号|花引号/i },
   { key: "malformed",  name: "JSON 结构损坏",      color: "#8f8a3f", match: /未转义|结构损坏|结构破坏|无引号\s*key|裸引号|缺冒号|裸文本|unescaped|控制字符/i },
-  { key: "filter",     name: "Content filter",     color: "#cf83c0", match: /content\s*filter|内容过滤|内容审查|filter/i },
+  { key: "filter",     name: "Content filter",     color: "#cf83c0", match: /content\s*filter|内容过滤|内容审查|filter/i, sev: "warning" },
   { key: "oversize",   name: "Oversize 降级",      color: "#2f6f8f", match: /oversize|超限降级|降级到\s*pro.?free/i },
   // BEFORE `empty` on purpose: any rewording toward "空 JSON（empty JSON）" must not
   // get swallowed by the broader 空响应/empty rule below.
   { key: "emptyJson",  name: "空 JSON 上屏",       color: "#7d3b2e", match: /空\s*json|裸\s*json|empty\s*json/i },
-  { key: "empty",      name: "空响应",             color: "#6c7a93", match: /空响应|empty/i },
-  { key: "benign",     name: "良性短回复",         color: "#c2a04f", match: /良性|短回复|benign/i },
-  { key: "failover",   name: "限流 / fallback",   color: "#e0954a", match: /fallback|限流|rate\s*limit|429/i },
+  { key: "empty",      name: "空响应",             color: "#6c7a93", match: /空响应|empty/i, sev: "warning" },
+  // BEFORE `benign`: 元对话 is split out of the same Short Story Completion log, and
+  // any rewording toward "元对话短回复" must not be swallowed by the 短回复 rule below.
+  { key: "metatalk",   name: "元对话",             color: "#c9524e", match: /元对话|meta.?talk|反问用户/i },
+  { key: "benign",     name: "良性短回复",         color: "#c2a04f", match: /良性|短回复|benign/i, sev: "warning" },
+  { key: "failover",   name: "限流 / fallback",   color: "#e0954a", match: /fallback|限流|rate\s*limit|429/i, sev: "warning" },
   { key: "other",      name: "其他",               color: "#9aa0aa", match: /.*/ },
 ];
 const ERR_CATS = CATS.slice(0, CATS.length - 1);   // the real categories (no "other")
@@ -50,6 +53,9 @@ const CAT_BY_KEY = CATS.reduce((m, c) => ((m[c.key] = c), m), {});
 // `key` existed — collapsing into the right family.
 const catForEntry = (entry) =>
   (entry && CAT_BY_KEY[entry.key]) || catFor(entry && entry.name);
+// the record's own field wins (written by analyze_hourly.py); CATS `sev` is the fallback for
+// records written before the field existed.
+const sevOf = (entry) => (entry && entry.severity) || catForEntry(entry).sev || "error";
 
 // Slow Stream by-model palette — assigned to distinct model names in window order.
 const MODEL_PALETTE = ["#dd7059", "#4f86e0", "#8a78d6", "#3fa9bd", "#c2a04f", "#cf83c0", "#6c7a93", "#9aa0ac"];

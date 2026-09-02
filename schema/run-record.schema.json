@@ -108,6 +108,13 @@
               "stable_acceptable",
               "resolved"
             ]
+          },
+          "severity": {
+            "enum": [
+              "error",
+              "warning"
+            ],
+            "description": "Written by analyze_hourly.py; readers fall back to the per-key table in charts.js / treat missing as error."
           }
         }
       }
