@@ -19,6 +19,63 @@ final class RunStoreTests: XCTestCase {
         XCTAssertEqual(arr[0]["id"] as? String, "2026-06-12T1203")
         XCTAssertEqual(arr[1]["status"] as? String, "attention")
     }
+    // ---- indexRecord: the dashboard's first-paint projection ----
+    private static let fullRecord = #"""
+    {"id":"2026-09-14T2100","schemaVersion":1,"status":"attention","trigger":"scheduled",
+     "startedAt":"2026-09-14T12:01:06Z","revision":"inkpal-oct20-00981-wil",
+     "window":{"startUTC":"2026-09-14T11:00:00Z","endUTC":"2026-09-14T12:00:00Z","hours":1},
+     "errorCategories":[{"key":"empty","name":"空响应","count":43,"severity":"warning",
+                         "ratePerHour":43.0,"trend":"flat","userImpact":"retry 兜住","verdict":"needs_attention"}],
+     "latency":{"p50s":4.1,"p95s":22.5,"p99s":51.0,"slowStreamCount":7,"slowNonStreamCount":2,
+                "slowNonStreamMedianS":9.1,"reading":"集中在个别 lane",
+                "slowestLane":{"model":"glm-4.6","provider":"Z.AI","tps":0.9},
+                "slowLanes":[{"model":"glm-4.6","provider":"Z.AI","count":7,"tps":0.9},
+                             {"model":"kimi-k2","provider":"novita","count":0}]},
+     "attentionItems":["a","b"],"comparisonNote":"与上一小时持平","traffic":{"requests":1200},
+     "extract":{"accepted":11,"acceptedRules":[{"instruction":"long prose"}]},"fetchNotes":"note","ga4":null}
+    """#
+    private func indexed(_ json: String) throws -> [String: Any] {
+        let out = RunStore.indexRecord(from: Data(json.utf8))
+        return try JSONSerialization.jsonObject(with: XCTUnwrap(out)) as! [String: Any]
+    }
+    func testIndexRecordKeepsChartFieldsAndDropsDetail() throws {
+        let o = try indexed(Self.fullRecord)
+        XCTAssertEqual(Set(o.keys), ["id", "status", "trigger", "startedAt", "window",
+                                     "errorCategories", "latency", "attnCount"])
+        let cat = (o["errorCategories"] as! [[String: Any]])[0]
+        XCTAssertEqual(Set(cat.keys), ["key", "name", "count", "severity"])
+        let lat = o["latency"] as! [String: Any]
+        XCTAssertEqual(Set(lat.keys), ["p95s", "p99s", "slowStreamCount", "slowLanes"])
+        // cards count attention items; the text itself belongs to the detail fetch
+        XCTAssertEqual(o["attnCount"] as? Int, 2)
+        XCTAssertNil(o["attentionItems"])
+    }
+    /// modelSeries() colours lanes by first appearance and never looks at count, so a dropped
+    /// zero-count lane would shift every colour after it — and shift them back once the detail loads.
+    func testIndexRecordKeepsZeroCountLanesAndTrimsLaneFields() throws {
+        let lanes = (try indexed(Self.fullRecord)["latency"] as! [String: Any])["slowLanes"] as! [[String: Any]]
+        XCTAssertEqual(lanes.count, 2)
+        XCTAssertEqual(lanes.map { $0["count"] as? Int }, [7, 0])
+        XCTAssertEqual(Set(lanes[0].keys), ["model", "provider", "count"])
+        XCTAssertNil(lanes[0]["tps"])
+    }
+    /// The projection must stay a strict subset: same keys, same values, so the dashboard renders
+    /// either shape with one code path and a failed detail fetch degrades instead of breaking.
+    func testIndexRecordIsStrictSubsetExceptAttnCount() throws {
+        let full = try JSONSerialization.jsonObject(with: Data(Self.fullRecord.utf8)) as! [String: Any]
+        for (k, v) in try indexed(Self.fullRecord) where k != "attnCount" {
+            if k == "errorCategories" || k == "latency" { continue }   // checked field-wise above
+            XCTAssertEqual(String(describing: v), String(describing: full[k]!), "\(k) diverged")
+        }
+    }
+    func testIndexRecordOmitsAttnCountWhenNoItems() throws {
+        XCTAssertNil(try indexed(#"{"id":"a","attentionItems":[]}"#)["attnCount"])
+    }
+    func testIndexRecordRejectsRecordWithoutId() {
+        XCTAssertNil(RunStore.indexRecord(from: Data(#"{"status":"ok"}"#.utf8)))
+        XCTAssertNil(RunStore.indexRecord(from: Data("{not json".utf8)))
+    }
+
     func testEmptyDirGivesEmptyArray() {
         XCTAssertEqual(String(decoding: RunStore.aggregatedJSON(dir: tmp()), as: UTF8.self), "[]")
     }

@@ -20,7 +20,7 @@ const fmt = (n) => (n == null ? "—" : Math.round(n * 10) / 10);
 function svgBox(markup) { const d = h("div"); d.innerHTML = markup; return d; }
 
 /* ------------------------------- app state ------------------------------- */
-const state = { range: "1D", type: "bar", selRun: null, errEmph: null, warnEmph: null, slowEmph: null, reportCollapsed: false, runs: [], source: "sample", scroll: {} };
+const state = { range: "1D", type: "bar", selRun: null, errEmph: null, warnEmph: null, slowEmph: null, reportCollapsed: false, runs: [], source: "sample", scroll: {}, details: {}, gen: 0 };
 
 /* ===================== seeded hourly sample data (dev) =================== */
 function mulberry32(a) {
@@ -108,17 +108,50 @@ async function tryFetchJSON(url) {
   try { const r = await fetch(url, { cache: "no-store" }); if (r.ok) return await r.json(); } catch (e) {}
   return null;
 }
+// /index holds one projected record per run — the fields the cards, charts and legends need. It is a
+// strict subset of /runs/<id>, so everything below renders the same over either; the detail panel
+// fills in the rest per-id via loadDetail(). Deliberately unscoped: truncating history would reshuffle
+// the all-time colour order modelSeries()/extraColorMap() depend on.
 async function loadData() {
-  let runs = null;
+  let runs = null, source = null;
   const base = dbBase();
   if (configured(base)) {
-    const d = await tryFetchJSON(base + "/runs.json");   // RTDB: {id: record} | array | null
-    if (d && typeof d === "object") runs = Array.isArray(d) ? d : Object.values(d);
+    const d = await tryFetchJSON(base + "/index.json");  // RTDB: {id: record} | array | null
+    if (d && typeof d === "object") { runs = Array.isArray(d) ? d : Object.values(d); source = "live"; }
   }
-  if (!runs) runs = await tryFetch("/api/runs.json");    // local dev server fallback
-  if (runs && runs.length) { state.runs = runs; state.source = "live"; }
-  else { state.runs = sampleRuns(); state.source = "sample"; }
+  if (!runs) { runs = await tryFetch("/api/runs.json"); if (runs) source = "local"; }  // local server: full records
+  // fresh index records replace the merged-in detail, so the cache goes with them — a record can be
+  // re-published under the same id, and a stale detail would then mask the new counts
+  if (runs && runs.length) { state.runs = runs; state.source = source; state.details = {}; state.gen++; return; }
+  // A failed or empty refresh must not wipe data already on screen — refreshOnReturn calls this on
+  // every foreground, so overwriting here would swap real runs for samples on any network blip.
+  if (state.source === "live" || state.source === "local") return;
+  state.runs = sampleRuns(); state.source = "sample";
 }
+
+// The fields only runReport() reads, fetched when a run is first selected and kept for the session.
+// Local records are already complete; on failure the panel degrades to what the index carries.
+async function loadDetail(id) {
+  if (!id || state.source !== "live" || state.details[id]) return false;
+  const gen = state.gen;
+  state.details[id] = "pending";    // claim it now so a second click can't fire the same request
+  const d = await tryFetchJSON(dbBase() + "/runs/" + encodeURIComponent(id) + ".json");
+  // a refresh landed while this was in flight: its records (and its cache) replaced ours, so this
+  // response describes data that is no longer on screen
+  if (state.gen !== gen) return false;
+  if (!d || typeof d !== "object") { delete state.details[id]; return false; }
+  state.details[id] = true;
+  const i = state.runs.findIndex((r) => r.id === id);
+  // full record wins: its errorCategories/latency carry the detail fields the index trimmed off.
+  // attnCount goes with them — runStats prefers the real attentionItems once they are here.
+  if (i >= 0) state.runs[i] = Object.assign({}, state.runs[i], d);
+  return true;
+}
+// true once a run actually carries its detail fields — "pending" is a claim, not an arrival, so a
+// panel drawn while the fetch is in flight still reads as not-yet-loaded rather than as empty
+const hasDetail = (run) => state.source !== "live" || state.details[run.id] === true;
+// render() picks the selected run, so the detail fetch can only follow it
+const renderWithDetail = () => { render(); loadDetail(state.selRun).then((got) => got && render()); };
 
 /* ------------------------ access gate + push ---------------------------- */
 // Client-side password gate — UI-only (the RTDB read URL is world-readable). Unset password
@@ -295,7 +328,8 @@ function runStats(run) {
     errTotal: cats.reduce((a, c) => a + (sevOf(c) === "error" ? (c.count || 0) : 0), 0),
     warnTotal: cats.reduce((a, c) => a + (sevOf(c) === "warning" ? (c.count || 0) : 0), 0),
     p95: lat.p95s, p99: lat.p99s, slow, slowHigh,
-    attn: (run.attentionItems || []).length, status,
+    // the real array wins whenever it is loaded; attnCount is the index-only stand-in
+    attn: run.attentionItems ? run.attentionItems.length : (run.attnCount || 0), status,
     // effective health for the icon: errors (skill status) OR a slow-stream spike → attention
     eff: slowHigh && status === "ok" ? "attention" : status,
   };
@@ -319,7 +353,7 @@ function runCard(run, selected) {
   const col = sem(s.eff === "ok" ? "ok" : s.eff === "partial" ? "warn" : "attention", dark());
   return h("div", { class: "runcard" + (selected ? " on" : ""),
     style: selected ? `border-color:${col};box-shadow:0 0 0 1px ${col}` : "",
-    onclick: () => { state.selRun = run.id; render(); } },
+    onclick: () => { state.selRun = run.id; renderWithDetail(); } },
     h("div", { class: "rc-top" }, statusDot(s.eff), h("span", { class: "tm mono" }, stampOf(run)), trgBadge(run.trigger)),
     h("div", { class: "rc-row" },
       h("span", { class: "v mono", style: s.errTotal ? "" : "color:var(--sub)" }, String(s.errTotal)),
@@ -424,7 +458,10 @@ function runReport(run) {
       h("th", { class: i === 1 || i === 2 || i === 5 ? "num" : "" }, t)))),
     h("tbody", {}, cats.length ? cats.map(catRow) : [h("tr", {}, h("td", { colspan: "6", class: "sub" }, emptyLabel))]));
   const slowLanes = (lat.slowLanes || []).filter((l) => l.count);
-  const laneStr = lat.slowestLane ? `${lat.slowestLane.model} / ${lat.slowestLane.provider} @ ${lat.slowestLane.tps} TPS${lat.slowestLane.durationS ? "，" + lat.slowestLane.durationS + "s" : ""}` : "无";
+  // "无" is a finding; a detail fetch that hasn't landed is not one — never report the second as the first
+  const pending = !hasDetail(run);
+  const unknown = pending ? "详情未加载" : "无";
+  const laneStr = lat.slowestLane ? `${lat.slowestLane.model} / ${lat.slowestLane.provider} @ ${lat.slowestLane.tps} TPS${lat.slowestLane.durationS ? "，" + lat.slowestLane.durationS + "s" : ""}` : unknown;
   const collapsed = state.reportCollapsed;
 
   const head = h("div", { class: "rp-head" },
@@ -468,9 +505,9 @@ function runReport(run) {
     h("div", { class: "subh" }, h("span", { class: "n mono" }, "④"), "需关注"),
     (run.attentionItems || []).length
       ? h("ul", { class: "rp-list" }, run.attentionItems.map((t) => h("li", {}, typeof t === "string" ? t : t.text)))
-      : h("p", { class: "sub", style: "margin:0" }, "无"),
+      : h("p", { class: "sub", style: "margin:0" }, pending && s.attn ? `${s.attn} 项，详情未加载` : "无"),
     h("div", { class: "subh" }, h("span", { class: "n mono" }, "⑤"), "与上期对比"),
-    h("p", { class: "rp-text sub", style: "margin:0" }, run.comparisonNote || "—"));
+    h("p", { class: "rp-text sub", style: "margin:0" }, run.comparisonNote || (pending ? unknown : "—")));
 }
 
 function graphsBlock() {
@@ -563,7 +600,7 @@ function toggleTheme() {
   }
   await loadData();
   renderTopbar();
-  render();
+  renderWithDetail();
   initPush();   // fire-and-forget after first paint
 
   /* Auto-refresh on return to foreground: an installed iOS PWA resumes from a snapshot without
@@ -575,7 +612,7 @@ function toggleTheme() {
     lastRefresh = Date.now();
     await loadData();
     renderTopbar();
-    render();
+    renderWithDetail();
   }
   document.addEventListener("visibilitychange", refreshOnReturn);
   window.addEventListener("pageshow", refreshOnReturn);

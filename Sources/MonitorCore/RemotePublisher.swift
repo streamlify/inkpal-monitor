@@ -64,10 +64,10 @@ public struct RemotePublisher: Sendable {
         return t.isEmpty ? nil : t
     }
 
-    /// PUT one record to /runs/<id>. `print=silent` makes RTDB return 204 instead of echoing the body.
+    /// PUT one record to /<path>/<id>. `print=silent` makes RTDB return 204 instead of echoing the body.
     @discardableResult
-    func putRecord(id: String, json: Data, token: String) async -> Bool {
-        guard let url = URL(string: "\(config.databaseURL)/runs/\(id).json?access_token=\(token)&print=silent") else { return false }
+    func putRecord(id: String, json: Data, token: String, path: String = "runs") async -> Bool {
+        guard let url = URL(string: "\(config.databaseURL)/\(path)/\(id).json?access_token=\(token)&print=silent") else { return false }
         var req = URLRequest(url: url)
         req.httpMethod = "PUT"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -112,7 +112,13 @@ public struct RemotePublisher: Sendable {
         guard config.isConfigured, !recordJSONs.isEmpty, let token = await accessToken() else { return }
         for json in recordJSONs {
             guard let id = (try? JSONSerialization.jsonObject(with: json) as? [String: Any])?["id"] as? String else { continue }
-            await putRecord(id: id, json: json, token: token)
+            // /index is what the dashboard's first paint reads. Write it only after the record it
+            // projects landed, so the index never lists a run whose detail fetch would 404 — and
+            // never advertises counts newer than the detail behind them.
+            guard await putRecord(id: id, json: json, token: token) else { continue }
+            if let index = RunStore.indexRecord(from: json) {
+                await putRecord(id: id, json: index, token: token, path: "index")
+            }
         }
         guard let alert = ThresholdEvaluator.worstAlert(recordJSONs: recordJSONs, threshold: threshold) else { return }
         for device in await pushTokens(token: token) { await sendPush(alert, to: device, oauth: token) }

@@ -43,6 +43,43 @@ public enum RunStore {
         return out
     }
 
+    /// Projection of a RunRecord down to the fields the dashboard needs before a run is selected:
+    /// the run-card row, the charts, and the legend/colour maps. Everything the detail panel alone
+    /// reads (per-category prose, p50, slowestLane, attentionItems text, comparisonNote, traffic,
+    /// revision) stays behind in the full record and is fetched per-id on demand.
+    ///
+    /// Shape is a strict subset of the full record — same keys, same nesting — so the dashboard runs
+    /// the same code over either, and a failed detail fetch degrades instead of breaking. The lone
+    /// exception is `attnCount`, which replaces the `attentionItems` array the cards only count.
+    ///
+    /// Allow-list, not deny-list: a field added to RunRecord later stays out of the index (and out of
+    /// the first paint) until it is named here.
+    public static func indexRecord(from json: Data) -> Data? {
+        guard let obj = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
+              let id = obj["id"] as? String else { return nil }
+        var out: [String: Any] = ["id": id]
+        for k in ["status", "trigger", "startedAt", "window"] where obj[k] != nil { out[k] = obj[k] }
+        if let cats = obj["errorCategories"] as? [[String: Any]] {
+            out["errorCategories"] = cats.map { c in
+                c.filter { ["key", "name", "count", "severity"].contains($0.key) }
+            }
+        }
+        if let lat = obj["latency"] as? [String: Any] {
+            var out2 = lat.filter { ["p95s", "p99s", "slowStreamCount"].contains($0.key) }
+            if let lanes = lat["slowLanes"] as? [[String: Any]] {
+                // every lane is kept, zero-count included: modelSeries() assigns colours by first
+                // appearance without looking at count, so dropping one would reshuffle the palette
+                out2["slowLanes"] = lanes.map { l in
+                    l.filter { ["model", "provider", "count"].contains($0.key) }
+                }
+            }
+            out["latency"] = out2
+        }
+        let attn = (obj["attentionItems"] as? [Any])?.count ?? 0
+        if attn > 0 { out["attnCount"] = attn }
+        return try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])
+    }
+
     /// Summary for the menu bar = the run with the most-recent COVERAGE (max window.endUTC), not the
     /// lexicographically-last filename. Hourly ids are the analyzed hour's start (minute 00), so a
     /// same-hour manual run (minute > 00) or a legacy file could otherwise out-sort a fresh hourly write.

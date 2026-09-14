@@ -81,7 +81,8 @@ final class RemotePublisherTests: XCTestCase {
     func testSyncPublishesThenPushes() async {
         let runner = MockCommandRunner(stdout: "TOK")   // accessToken()
         let http = MockHTTPClient([
-            HTTPResponse(status: 204, body: Data()),                                   // PUT record
+            HTTPResponse(status: 204, body: Data()),                                   // PUT /runs record
+            HTTPResponse(status: 204, body: Data()),                                   // PUT /index projection
             HTTPResponse(status: 200, body: Data(#"{"dev-1":true}"#.utf8)),            // GET pushTokens
             HTTPResponse(status: 200, body: Data()),                                   // POST fcm
         ])
@@ -91,11 +92,32 @@ final class RemotePublisherTests: XCTestCase {
         XCTAssertTrue(urls.contains { $0.hasPrefix("https://db.example.com/runs/2026-06-17T1200.json") })
         XCTAssertTrue(urls.contains("https://db.example.com/pushTokens.json?access_token=TOK"))
         XCTAssertTrue(urls.contains("https://fcm.googleapis.com/v1/projects/proj-1/messages:send"))
+        // the index must follow the record it projects, never precede it — otherwise the dashboard
+        // can list a run whose detail fetch 404s
+        let runsAt = urls.firstIndex { $0.hasPrefix("https://db.example.com/runs/2026-06-17T1200.json") }
+        let indexAt = urls.firstIndex { $0.hasPrefix("https://db.example.com/index/2026-06-17T1200.json") }
+        XCTAssertNotNil(indexAt)
+        XCTAssertLessThan(try XCTUnwrap(runsAt), try XCTUnwrap(indexAt))
+    }
+
+    // the projection is written from the same bytes, so /index mirrors /runs field-for-field
+    func testSyncWritesProjectedIndexBody() async throws {
+        let runner = MockCommandRunner(stdout: "TOK")
+        let http = MockHTTPClient([HTTPResponse(status: 204, body: Data()), HTTPResponse(status: 204, body: Data())])
+        let rec = Data(#"{"id":"2026-06-17T1200","status":"ok","window":{"hours":1},"errorCategories":[{"key":"empty","name":"c","count":2,"severity":"warning","userImpact":"none"}],"attentionItems":["x"],"comparisonNote":"n","extract":{"accepted":3}}"#.utf8)
+        await publisher(runner, http).sync(recordJSONs: [rec], threshold: AlertThreshold(errorCount: 99))
+        let req = try XCTUnwrap(http.requests.first { $0.url?.absoluteString.contains("/index/") == true })
+        let body = try JSONSerialization.jsonObject(with: try XCTUnwrap(req.httpBody)) as! [String: Any]
+        XCTAssertEqual(body["attnCount"] as? Int, 1)
+        XCTAssertNil(body["extract"]); XCTAssertNil(body["comparisonNote"]); XCTAssertNil(body["attentionItems"])
+        let cat = (body["errorCategories"] as! [[String: Any]])[0]
+        XCTAssertEqual(cat["count"] as? Int, 2)
+        XCTAssertNil(cat["userImpact"])
     }
 
     func testSyncSkipsPushWhenNoTrip() async {
         let runner = MockCommandRunner(stdout: "TOK")
-        let http = MockHTTPClient([HTTPResponse(status: 204, body: Data())])
+        let http = MockHTTPClient([HTTPResponse(status: 204, body: Data()), HTTPResponse(status: 204, body: Data())])
         let clean = Data(#"{"id":"2026-06-17T1200","status":"ok","window":{"hours":1},"errorCategories":[{"name":"c","count":2}]}"#.utf8)
         await publisher(runner, http).sync(recordJSONs: [clean], threshold: AlertThreshold(errorCount: 20))
         let urls = http.requests.map { $0.url?.absoluteString ?? "" }
