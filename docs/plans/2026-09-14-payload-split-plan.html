@@ -39,12 +39,13 @@
   <a href="#risk">风险与已知上限</a>
   <a href="#accept">验收</a>
   <a href="#review">Codex review 发现</a>
+  <a href="#local">后续：本地页面直连本地索引</a>
   <a href="#nope">明确不做</a>
 </nav>
 <main>
 
 <h1 id="goal">Super Monitor — 首屏载荷拆分</h1>
-<p><b>日期：</b>2026-09-14　<b>状态：</b><b>已实现并过 Codex review</b>（C1–C5 + 回填脚本；68 项 Swift 单测 + 14 项投影/竞态验证全过）。待部署：重建 App、部署 web、跑回填。</p>
+<p><b>日期：</b>2026-09-14　<b>状态：</b><b>已上线</b>。C1–C5 + 回填 + 本地索引直连（73 项 Swift 单测 + 18 项投影/竞态验证全过）。规则、App、回填、web 均已部署。</p>
 <p><b>问题：</b>打开网页（线上和本地都一样）要等 2 秒左右，PWA 每次切回前台重复一次。</p>
 
 <h3>实测基线</h3>
@@ -255,6 +256,28 @@
   <li><b>加载与竞态</b>——三分支加载、刷新失败保留、空索引不覆盖、详情合并、请求去重、失败重试、刷新竞态丢弃、live→local 切换不串数据。</li>
 </ul>
 <p>已知上限：两段都靠源码标记从 <code>app.js</code> 里切函数出来，因为 <code>app.js</code> 是无模块边界的普通脚本。改动那些标记注释会让抽取失败——表现为直接抛错，不会静默通过。</p>
+
+<h2 id="local">后续：本地页面直连本地索引（2026-09-15）</h2>
+<p>索引上线后实测，本地页面仍要 ~1.0s。原因是<b>本地页面读的也是云端 RTDB</b>——`configured(databaseURL)` 为真就走云端，本地 <code>/api</code> 只是兜底。而 RTDB 在新加坡、且不压缩，1.4 MB 未压缩跨区传输就是那 1 秒的全部。</p>
+<h3>量到的数（Mac 有线）</h3>
+<table>
+  <tr><th>路径</th><th class="num">TTFB</th><th class="num">端到端中位</th><th>说明</th></tr>
+  <tr><td>RTDB <code>/runs.json</code>（最初）</td><td class="num">0.45s</td><td class="num">796–1804ms</td><td>4.6 MB 未压缩</td></tr>
+  <tr><td>RTDB <code>/index.json</code></td><td class="num">0.41s</td><td class="num">565ms</td><td>1.4 MB 未压缩</td></tr>
+  <tr><td><b>本地 <code>/api/index.json</code></b></td><td class="num">0.008s</td><td class="num"><b>52ms</b></td><td>loopback + 缓存</td></tr>
+</table>
+<p>顺带量了 Hosting CDN：命中 45ms、未命中 210ms。<b>单用户低频访问基本不命中</b>（<code>max-age=3600</code>），所以"把索引作为静态快照发到 Hosting"对 Mac 的收益只有 ~2x，不是我先前说的"砍掉大半"——那个估算错在把 CDN 命中当成了常态。该方案<b>暂缓</b>，等 iPhone PWA 上的实测数字再定：手机延迟更高、CDN 边缘更近，收益可能完全不同，而目前所有数字都是 Mac 有线测的。</p>
+<h3>改动</h3>
+<ul>
+  <li><code>RunStore.indexJSON(dir:)</code> —— 本地版索引，复用同一个 <code>indexRecord</code>；<code>RunStore.record(dir:id:)</code> 按 id 取完整记录，id 会进文件路径，所以非 id 形状的输入一律拒绝而不是做净化。</li>
+  <li><code>APIServer</code> 新增 <code>/api/index.json</code> 与 <code>/api/runs/&lt;id&gt;.json</code>，镜像云端的 <code>/index</code> + <code>/runs/&lt;id&gt;</code> 契约，页面因此只有一套代码路径。</li>
+  <li><b>索引缓存</b>：按"文件数 + 最新 mtime + 当前小时"失效。投影 2155 个文件要 ~280ms，本身就是整个页面加载耗时——不缓存的话本地只有 311ms，跟云端 358ms 没差别。带上小时是因为 future-window 的截断随时钟移动。缓存后 7–8ms。</li>
+  <li><code>loadData</code> 在 loopback 上优先本地索引；<code>state.detailBase</code> 决定详情从哪拉，<code>hasDetail</code> 也改看它，不再看 <code>source</code>。</li>
+</ul>
+<div class="callout bad">
+<b>已知副作用：本地与线上页面的模型配色不一致。</b>本地磁盘有 2155 条（含云同步上线前的 3 周），云端只有 1634 条，于是 <code>modelSeries()</code> 的首次出现顺序不同——两边都有的 86 个模型里 <b>75 个颜色不同</b>。不是正确性问题（两边数据本来就不同），但同一个模型在 Mac 和手机上不同色。<br>
+根治办法是把配色改成模型名的确定性哈希，那样对任何数据集都稳定，也会一并消除"截断历史会洗牌配色"这个限制。代价是现有配色会变一次，且图例相邻项可能撞色（当前 8 色调色板对 86+ 模型本来就大量重复）。<b>待定，需用户决定。</b>
+</div>
 
 <h2 id="nope">明确不做</h2>
 <table>

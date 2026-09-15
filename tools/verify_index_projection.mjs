@@ -103,21 +103,50 @@ if (runsPath) {
 const dataLoad = slice(app, '/* ------------------------------- data load', '/* ------------------------ access gate');
 const stateDecl = app.match(/^const state = .*$/m)[0];
 let fetchImpl;
-const build = () => new Function('self', 'fetch', 'sampleRuns',
+const build = (hostname = 'inkpal-monitor.web.app') => new Function('self', 'fetch', 'sampleRuns', 'location',
   stateDecl + '\n' + dataLoad + '\nreturn { state, loadData, loadDetail, hasDetail };')(
   { INKPAL_CONFIG: { firebase: { databaseURL: 'https://db.test' } } },
-  (...a) => fetchImpl(...a), () => [{ id: 'SAMPLE' }]);
+  (...a) => fetchImpl(...a), () => [{ id: 'SAMPLE' }], { hostname });
+const local = () => build('127.0.0.1');
 const ok = (o) => ({ ok: true, json: async () => o });
 const down = () => { throw new Error('offline'); };
 
 console.log('load / refresh / detail:');
-await t('index fetch wins → source live', async () => {
+await t('remote page reads the cloud index → source live', async () => {
   const m = build(); fetchImpl = async (u) => u.includes('/index.json') ? ok({ a: { id: 'a' } }) : down();
+  await m.loadData(); eq(m.state.source, 'live', 'source'); eq(m.state.detailBase, 'https://db.test/runs/', 'detailBase');
+});
+await t('loopback page prefers the local index and never touches the cloud', async () => {
+  const m = local(); const seen = [];
+  fetchImpl = async (u) => { seen.push(u); return u === '/api/index.json' ? ok([{ id: 'a' }]) : down(); };
+  await m.loadData();
+  eq(m.state.source, 'local', 'source'); eq(m.state.detailBase, '/api/runs/', 'detailBase');
+  eq(seen.some((u) => u.startsWith('https://db.test')), false, 'no cloud request');
+});
+await t('loopback detail goes to the local route', async () => {
+  const m = local(); const seen = [];
+  fetchImpl = async (u) => { seen.push(u); if (u === '/api/index.json') return ok([{ id: 'a' }]);
+                             if (u === '/api/runs/a.json') return ok({ id: 'a', comparisonNote: 'n' }); return down(); };
+  await m.loadData(); eq(await m.loadDetail('a'), true, 'loaded');
+  eq(m.state.runs[0].comparisonNote, 'n', 'merged');
+  eq(seen.includes('/api/runs/a.json'), true, 'local detail route used');
+});
+await t('remote page never probes the loopback route', async () => {
+  const m = build(); const seen = [];
+  fetchImpl = async (u) => { seen.push(u); return u.includes('/index.json') ? ok({ a: { id: 'a' } }) : down(); };
+  await m.loadData(); eq(seen.some((u) => u.startsWith('/api/')), false, 'no /api probe');
+});
+await t('local index empty → falls through to the cloud', async () => {
+  const m = local();
+  fetchImpl = async (u) => u === '/api/index.json' ? ok([]) : (u.includes('/index.json') ? ok({ a: { id: 'a' } }) : down());
   await m.loadData(); eq(m.state.source, 'live', 'source');
 });
-await t('remote down → local /api/runs.json, source local', async () => {
+await t('everything down but /api/runs.json → full records, no detail fetch', async () => {
   const m = build(); fetchImpl = async (u) => u.includes('/api/runs.json') ? ok([{ id: 'x' }]) : down();
-  await m.loadData(); eq(m.state.source, 'local', 'source');
+  await m.loadData();
+  eq(m.state.source, 'local', 'source'); eq(m.state.detailBase, null, 'detailBase');
+  eq(await m.loadDetail('x'), false, 'no detail fetch attempted');
+  eq(m.hasDetail({ id: 'x' }), true, 'full records count as detailed');
 });
 await t('nothing anywhere on first load → sample', async () => {
   const m = build(); fetchImpl = down; await m.loadData(); eq(m.state.source, 'sample', 'source');

@@ -76,6 +76,51 @@ final class RunStoreTests: XCTestCase {
         XCTAssertNil(RunStore.indexRecord(from: Data("{not json".utf8)))
     }
 
+    func testIndexJSONProjectsEveryRecord() throws {
+        let d = tmp()
+        write(d, "a.json", #"{"id":"a","status":"ok","extract":{"accepted":3},"attentionItems":["x"]}"#)
+        write(d, "b.json", #"{"id":"b","status":"attention"}"#)
+        write(d, "bad.json", "{not json")
+        let arr = try JSONSerialization.jsonObject(with: RunStore.indexJSON(dir: d)) as! [[String: Any]]
+        XCTAssertEqual(arr.map { $0["id"] as? String }, ["a", "b"])
+        XCTAssertNil(arr[0]["extract"])
+        XCTAssertEqual(arr[0]["attnCount"] as? Int, 1)
+    }
+    func testIndexJSONSkipsFutureWindow() throws {
+        let d = tmp()
+        let now = ISO8601DateFormatter().date(from: "2026-06-17T12:30:00Z")!
+        write(d, "past.json", #"{"id":"past","window":{"endUTC":"2026-06-17T12:00:00Z"}}"#)
+        write(d, "future.json", #"{"id":"future","window":{"endUTC":"2026-06-17T13:00:00Z"}}"#)
+        let arr = try JSONSerialization.jsonObject(with: RunStore.indexJSON(dir: d, now: now)) as! [[String: Any]]
+        XCTAssertEqual(arr.map { $0["id"] as? String }, ["past"])
+    }
+    func testRecordByIdReturnsRawBytes() throws {
+        let d = tmp()
+        write(d, "2026-06-17T1200.json", #"{"id":"2026-06-17T1200","extract":{"accepted":3}}"#)
+        let got = try XCTUnwrap(RunStore.record(dir: d, id: "2026-06-17T1200"))
+        XCTAssertNotNil((try JSONSerialization.jsonObject(with: got) as? [String: Any])?["extract"])
+        XCTAssertNil(RunStore.record(dir: d, id: "nope"))
+    }
+    /// the id lands in a file path, so anything that could escape the runs directory is refused
+    func testRecordByIdRefusesTraversal() {
+        let d = tmp()
+        write(d, "secret.json", #"{"id":"secret"}"#)
+        for bad in ["../secret", "..", "a/b", "a.b", "", String(repeating: "x", count: 65), "a b"] {
+            XCTAssertNil(RunStore.record(dir: d, id: bad), "accepted \(bad)")
+        }
+    }
+
+    func testIndexStampChangesOnNewRecordAndOnTheHour() throws {
+        let d = tmp()
+        write(d, "a.json", #"{"id":"a"}"#)
+        let base = RunStore.indexStamp(dir: d, now: Date(timeIntervalSince1970: 3600))
+        XCTAssertEqual(base, RunStore.indexStamp(dir: d, now: Date(timeIntervalSince1970: 3600)))
+        // the future-window cut moves with the clock, so the stamp has to move with it too
+        XCTAssertNotEqual(base, RunStore.indexStamp(dir: d, now: Date(timeIntervalSince1970: 7200)))
+        write(d, "b.json", #"{"id":"b"}"#)
+        XCTAssertNotEqual(base, RunStore.indexStamp(dir: d, now: Date(timeIntervalSince1970: 3600)))
+    }
+
     func testEmptyDirGivesEmptyArray() {
         XCTAssertEqual(String(decoding: RunStore.aggregatedJSON(dir: tmp()), as: UTF8.self), "[]")
     }

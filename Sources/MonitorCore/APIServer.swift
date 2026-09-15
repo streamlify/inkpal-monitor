@@ -8,6 +8,8 @@ public final class APIServer: @unchecked Sendable {
     private let runsDir: URL
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "apiserver")
+    /// Only ever touched from `queue`, which is serial — same discipline as `listener`.
+    private var indexCache: (stamp: String, body: Data)?
     public init(webRoot: URL, runsDir: URL) {
         self.webRoot = webRoot; self.runsDir = runsDir
     }
@@ -63,11 +65,30 @@ public final class APIServer: @unchecked Sendable {
     private func route(_ rawPath: String) -> (String, String, Data) {
         let path = rawPath.split(separator: "?").first.map(String.init) ?? rawPath
         if path == "/api/runs.json" { return ("200 OK", "application/json", RunStore.aggregatedJSON(dir: runsDir)) }
+        // mirrors the cloud contract (/index + /runs/<id>) so the page runs one code path against either
+        if path == "/api/index.json" { return ("200 OK", "application/json", cachedIndex()) }
+        if path.hasPrefix("/api/runs/"), path.hasSuffix(".json") {
+            let id = String(path.dropFirst("/api/runs/".count).dropLast(".json".count))
+            guard let body = RunStore.record(dir: runsDir, id: id) else {
+                return ("404 Not Found", "text/plain", Data("not found".utf8))
+            }
+            return ("200 OK", "application/json", body)
+        }
         let rel = path == "/" ? "index.html" : String(path.drop(while: { $0 == "/" }))
         guard !rel.contains("..") else { return ("403 Forbidden", "text/plain", Data("forbidden".utf8)) }
         let file = webRoot.appendingPathComponent(rel)
         guard let body = try? Data(contentsOf: file) else { return ("404 Not Found", "text/plain", Data("not found".utf8)) }
         return ("200 OK", Self.mime(file.pathExtension), body)
+    }
+
+    /// Rebuilt only when a record is written or the clock hour turns; every other request is a
+    /// directory scan away from being served.
+    private func cachedIndex() -> Data {
+        let stamp = RunStore.indexStamp(dir: runsDir)
+        if let c = indexCache, c.stamp == stamp { return c.body }
+        let body = RunStore.indexJSON(dir: runsDir)
+        indexCache = (stamp, body)
+        return body
     }
 
     static func mime(_ ext: String) -> String {

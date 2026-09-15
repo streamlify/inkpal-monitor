@@ -80,6 +80,51 @@ public enum RunStore {
         return try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])
     }
 
+    /// Cheap identity for what `indexJSON` would produce: file count + newest mtime, plus the clock
+    /// hour, because the future-window cut moves with it. A directory scan, not 2000 file reads.
+    public static func indexStamp(dir: URL, now: Date = Date()) -> String {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        var count = 0
+        var newest = Date.distantPast
+        for f in files where f.pathExtension == "json" {
+            count += 1
+            let m = (try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if m > newest { newest = m }
+        }
+        return "\(count)-\(newest.timeIntervalSince1970)-\(Int(now.timeIntervalSince1970) / 3600)"
+    }
+
+    /// The local mirror of the cloud's /index: every record on disk projected to first-paint fields.
+    /// Lets the tool's own page skip the cross-region round trip to RTDB entirely.
+    ///
+    /// Parsing and re-encoding every record costs ~280ms at 2000 files, which is the whole page load
+    /// on loopback — callers serve it through a cache keyed on `indexStamp`.
+    public static func indexJSON(dir: URL, now: Date = Date()) -> Data {
+        var parts: [Data] = []
+        let formatter = ISO8601DateFormatter()
+        for f in sortedJSONFiles(dir) {
+            guard let d = try? Data(contentsOf: f),
+                  let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
+            if hasFutureWindow(obj, relativeTo: now, formatter: formatter) { continue }
+            guard let projected = indexRecord(from: d) else { continue }
+            parts.append(projected)
+        }
+        var out = Data("[".utf8)
+        for (i, p) in parts.enumerated() { if i > 0 { out.append(Data(",".utf8)) }; out.append(p) }
+        out.append(Data("]".utf8))
+        return out
+    }
+
+    /// One record's raw bytes by id, for the detail fetch that follows `indexJSON`. `id` is used as a
+    /// filename, so anything that is not an id-shaped string is refused rather than sanitised.
+    public static func record(dir: URL, id: String) -> Data? {
+        guard !id.isEmpty, id.count <= 64,
+              id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
+        else { return nil }
+        return try? Data(contentsOf: dir.appendingPathComponent(id + ".json"))
+    }
+
     /// Summary for the menu bar = the run with the most-recent COVERAGE (max window.endUTC), not the
     /// lexicographically-last filename. Hourly ids are the analyzed hour's start (minute 00), so a
     /// same-hour manual run (minute > 00) or a legacy file could otherwise out-sort a fresh hourly write.

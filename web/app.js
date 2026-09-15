@@ -20,7 +20,7 @@ const fmt = (n) => (n == null ? "—" : Math.round(n * 10) / 10);
 function svgBox(markup) { const d = h("div"); d.innerHTML = markup; return d; }
 
 /* ------------------------------- app state ------------------------------- */
-const state = { range: "1D", type: "bar", selRun: null, errEmph: null, warnEmph: null, slowEmph: null, reportCollapsed: false, runs: [], source: "sample", scroll: {}, details: {}, gen: 0 };
+const state = { range: "1D", type: "bar", selRun: null, errEmph: null, warnEmph: null, slowEmph: null, reportCollapsed: false, runs: [], source: "sample", scroll: {}, details: {}, gen: 0, detailBase: null };
 
 /* ===================== seeded hourly sample data (dev) =================== */
 function mulberry32(a) {
@@ -108,34 +108,50 @@ async function tryFetchJSON(url) {
   try { const r = await fetch(url, { cache: "no-store" }); if (r.ok) return await r.json(); } catch (e) {}
   return null;
 }
-// /index holds one projected record per run — the fields the cards, charts and legends need. It is a
-// strict subset of /runs/<id>, so everything below renders the same over either; the detail panel
-// fills in the rest per-id via loadDetail(). Deliberately unscoped: truncating history would reshuffle
-// the all-time colour order modelSeries()/extraColorMap() depend on.
+// An index holds one projected record per run — the fields the cards, charts and legends need. It is
+// a strict subset of the full record, so everything below renders the same over either; the detail
+// panel fills in the rest per-id via loadDetail(), from whichever source served the index.
+// Deliberately unscoped: truncating history would reshuffle the all-time colour order
+// modelSeries()/extraColorMap() depend on.
+//
+// The tool's own server only ever listens on loopback, and its index costs no cross-region round
+// trip, so it is tried first when the page is served from it — the cloud copy is for every other
+// device. /api/runs.json stays as the last resort: full records, hence no detail fetch at all.
+const onLoopback = () => location.hostname === "127.0.0.1" || location.hostname === "localhost";
+
 async function loadData() {
-  let runs = null, source = null;
+  let runs = null, source = null, detailBase = null;
   const base = dbBase();
-  if (configured(base)) {
-    const d = await tryFetchJSON(base + "/index.json");  // RTDB: {id: record} | array | null
-    if (d && typeof d === "object") { runs = Array.isArray(d) ? d : Object.values(d); source = "live"; }
+  if (onLoopback()) {
+    const d = await tryFetchJSON("/api/index.json");
+    if (Array.isArray(d) && d.length) { runs = d; source = "local"; detailBase = "/api/runs/"; }
   }
-  if (!runs) { runs = await tryFetch("/api/runs.json"); if (runs) source = "local"; }  // local server: full records
+  if (!runs && configured(base)) {
+    const d = await tryFetchJSON(base + "/index.json");  // RTDB: {id: record} | array | null
+    if (d && typeof d === "object") {
+      runs = Array.isArray(d) ? d : Object.values(d); source = "live"; detailBase = base + "/runs/";
+    }
+  }
+  if (!runs) { runs = await tryFetch("/api/runs.json"); if (runs) source = "local"; }   // full records
   // fresh index records replace the merged-in detail, so the cache goes with them — a record can be
   // re-published under the same id, and a stale detail would then mask the new counts
-  if (runs && runs.length) { state.runs = runs; state.source = source; state.details = {}; state.gen++; return; }
+  if (runs && runs.length) {
+    state.runs = runs; state.source = source; state.detailBase = detailBase;
+    state.details = {}; state.gen++; return;
+  }
   // A failed or empty refresh must not wipe data already on screen — refreshOnReturn calls this on
   // every foreground, so overwriting here would swap real runs for samples on any network blip.
   if (state.source === "live" || state.source === "local") return;
-  state.runs = sampleRuns(); state.source = "sample";
+  state.runs = sampleRuns(); state.source = "sample"; state.detailBase = null;
 }
 
 // The fields only runReport() reads, fetched when a run is first selected and kept for the session.
-// Local records are already complete; on failure the panel degrades to what the index carries.
+// No detailBase means the records already carry them; on failure the panel degrades to the index.
 async function loadDetail(id) {
-  if (!id || state.source !== "live" || state.details[id]) return false;
+  if (!id || !state.detailBase || state.details[id]) return false;
   const gen = state.gen;
   state.details[id] = "pending";    // claim it now so a second click can't fire the same request
-  const d = await tryFetchJSON(dbBase() + "/runs/" + encodeURIComponent(id) + ".json");
+  const d = await tryFetchJSON(state.detailBase + encodeURIComponent(id) + ".json");
   // a refresh landed while this was in flight: its records (and its cache) replaced ours, so this
   // response describes data that is no longer on screen
   if (state.gen !== gen) return false;
@@ -149,7 +165,7 @@ async function loadDetail(id) {
 }
 // true once a run actually carries its detail fields — "pending" is a claim, not an arrival, so a
 // panel drawn while the fetch is in flight still reads as not-yet-loaded rather than as empty
-const hasDetail = (run) => state.source !== "live" || state.details[run.id] === true;
+const hasDetail = (run) => !state.detailBase || state.details[run.id] === true;
 // render() picks the selected run, so the detail fetch can only follow it
 const renderWithDetail = () => { render(); loadDetail(state.selRun).then((got) => got && render()); };
 
