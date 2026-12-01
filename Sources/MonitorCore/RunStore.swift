@@ -224,6 +224,20 @@ public enum RunStore {
         }
     }
 
+    /// The daily summary an LLM wrote to `<dir>/<day>.json`, accepted only when it was modified at or
+    /// after `since`, names that day and carries a non-blank headline (the push body). Anything else
+    /// reads as not written, so the job is owed again.
+    public static func dailySummary(dir: URL, day: String, since: Date = .distantPast) -> (json: Data, headline: String)? {
+        let f = dir.appendingPathComponent("\(day).json")
+        guard ((try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) >= since,
+              let d = try? Data(contentsOf: f),
+              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              obj["date"] as? String == day,
+              let headline = (obj["headline"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !headline.isEmpty else { return nil }
+        return (d, headline)
+    }
+
     /// True if any *.json record was written/modified at or after `since` AND parses as JSON — confirms a
     /// run actually produced a usable record (the dashboard skips unparseable files, so a fresh-but-corrupt
     /// write shouldn't read as success). Robust to whichever id the run chose. Used for MANUAL runs,

@@ -6,7 +6,10 @@ public enum Paths {
             .appendingPathComponent("InkPalMonitor", isDirectory: true)
     }
     public static var runsDir: URL { dataDir.appendingPathComponent("runs", isDirectory: true) }
+    /// Daily summaries live outside runs/, so the watermark, acceptance and index never see them.
+    public static var dailyDir: URL { dataDir.appendingPathComponent("daily", isDirectory: true) }
     public static func ensureDirs() {
         try? FileManager.default.createDirectory(at: runsDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: dailyDir, withIntermediateDirectories: true)
     }
 }

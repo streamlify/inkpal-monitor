@@ -249,4 +249,18 @@ final class RunStoreTests: XCTestCase {
         write(d2, "bad.json", "{not json")
         XCTAssertFalse(RunStore.hasFreshRecord(dir: d2, since: t))
     }
+    func testDailySummaryNeedsAFreshFileForThatDayWithAHeadline() throws {
+        let d = tmp()
+        let since = Date()
+        XCTAssertNil(RunStore.dailySummary(dir: d, day: "2026-06-16"))
+        write(d, "2026-06-16.json", #"{"date":"2026-06-16","headline":"平稳，错误率 0.15%"}"#)
+        XCTAssertEqual(RunStore.dailySummary(dir: d, day: "2026-06-16", since: since)?.headline, "平稳，错误率 0.15%")
+        XCTAssertNil(RunStore.dailySummary(dir: d, day: "2026-06-16", since: since.addingTimeInterval(60)))   // stale
+        write(d, "2026-06-16.json", #"{"date":"2026-06-15","headline":"x"}"#)
+        XCTAssertNil(RunStore.dailySummary(dir: d, day: "2026-06-16"))                                    // wrong day
+        write(d, "2026-06-16.json", #"{"date":"2026-06-16","headline":"  "}"#)
+        XCTAssertNil(RunStore.dailySummary(dir: d, day: "2026-06-16"))                                    // blank headline
+        write(d, "2026-06-16.json", "{not json")
+        XCTAssertNil(RunStore.dailySummary(dir: d, day: "2026-06-16"))
+    }
 }

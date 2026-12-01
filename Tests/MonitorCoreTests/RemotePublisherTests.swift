@@ -133,4 +133,27 @@ final class RemotePublisherTests: XCTestCase {
         XCTAssertTrue(http.requests.isEmpty)
         XCTAssertTrue(runner.calls.isEmpty)   // never even mints a token
     }
+
+    func testPublishDailyWritesItThenPushesTheHeadline() async throws {
+        let runner = MockCommandRunner(stdout: "TOK")
+        let http = MockHTTPClient([
+            HTTPResponse(status: 204, body: Data()),                                   // PUT /daily
+            HTTPResponse(status: 200, body: Data(#"{"dev-1":true}"#.utf8)),            // GET pushTokens
+            HTTPResponse(status: 200, body: Data()),                                   // POST fcm
+        ])
+        let json = Data(#"{"date":"2026-06-16","headline":"空响应集中在 DeepSeek"}"#.utf8)
+        await publisher(runner, http).publishDaily(day: "2026-06-16", json: json, headline: "空响应集中在 DeepSeek")
+        XCTAssertEqual(http.requests[0].url?.absoluteString, "https://db.example.com/daily/2026-06-16.json?access_token=TOK&print=silent")
+        XCTAssertEqual(http.requests[0].httpBody, json)
+        let push = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(http.requests[2].httpBody)) as? [String: Any])
+        let note = try XCTUnwrap((push["message"] as? [String: Any])?["notification"] as? [String: String])
+        XCTAssertEqual(note["title"], "InkPal Monitor 日报 2026-06-16")
+        XCTAssertEqual(note["body"], "空响应集中在 DeepSeek")
+    }
+
+    func testPublishDailySkipsThePushWhenTheWriteFails() async {
+        let http = MockHTTPClient([HTTPResponse(status: 401, body: Data())])
+        await publisher(MockCommandRunner(stdout: "TOK"), http).publishDaily(day: "2026-06-16", json: Data("{}".utf8), headline: "h")
+        XCTAssertEqual(http.requests.count, 1)
+    }
 }

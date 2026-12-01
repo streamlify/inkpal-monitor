@@ -34,6 +34,7 @@ final class AppState {
     @ObservationIgnored private var server: APIServer?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var lastFailedAutoAttempt: Date?
+    @ObservationIgnored private var lastFailedDailyAttempt: Date?
 
     var iconName: String {
         switch phase {
@@ -93,7 +94,7 @@ final class AppState {
     // from the records on disk — the end of the last scheduled/catchup hourly coverage to now — so missed
     // OR failed runs self-heal: the next tick still sees the gap and re-covers every missing clock hour.
     // The configured interval controls when automatic monitoring is due; night hours are held until 08:00;
-    // a failed automatic run is retried once per clock hour.
+    // a failed automatic run is retried once per clock hour. With no hourly run due, the daily summary may be.
     private func runDueIfNeeded() {
         let lastEnd = RunStore.scheduledCoverageWatermark(dir: Paths.runsDir)
         guard let hours = Scheduler.dueMonitorHours(
@@ -101,7 +102,7 @@ final class AppState {
             lastScheduledEnd: lastEnd,
             lastFailedAttempt: lastFailedAutoAttempt,
             configuredIntervalHours: monitorIntervalHours
-        ) else { return }
+        ) else { return runDailyIfDue(coveredUntil: lastEnd) }
         run(hours: hours, trigger: lastEnd != nil && hours > monitorIntervalHours ? "catchup" : "scheduled")
     }
     func runNow() { run(hours: 1, trigger: "manual") }
@@ -124,10 +125,7 @@ final class AppState {
             phase = .running
             let tool = analysisTool
             summary = trigger == "catchup" ? "Catching up with \(tool.displayName)… (\(hours)h)" : "Analyzing with \(tool.displayName)… (\(hours)h window)"
-            let job = AnalysisJob(
-                runner: ProcessCommandRunner(extraEnv: ProcessCommandRunner.gcloudEnv, registry: .shared),
-                serverRepoPath: serverRepoPath,
-                tool: tool)
+            let job = makeJob(tool)
             // Freeze the span anchor BEFORE the run: the prompt embeds the exact --start/--end derived
             // from it, and acceptance below checks the SAME hours — a run straddling an hour boundary
             // can't be judged against a shifted span.
@@ -153,15 +151,53 @@ final class AppState {
     /// Publish the records this run wrote to Firebase RTDB and push a threshold alert if any trips.
     /// Best-effort and gated on Settings being configured — never affects the local analysis flow.
     private func publishToCloud(since: Date) async {
+        guard let publisher = cloudPublisher else { return }
+        let records = RunStore.recordsModified(dir: Paths.runsDir, since: since)
+        await publisher.sync(recordJSONs: records, threshold: AlertThreshold(errorCount: errorThreshold))
+    }
+
+    private var cloudPublisher: RemotePublisher? {
         let config = RemotePublisher.Config(
             databaseURL: databaseURL, projectId: firebaseProjectId,
             serviceAccountEmail: serviceAccountEmail, dashboardURL: dashboardURL)
-        guard cloudSyncEnabled, config.isConfigured else { return }
-        let records = RunStore.recordsModified(dir: Paths.runsDir, since: since)
-        let publisher = RemotePublisher(
-            config: config,
-            runner: ProcessCommandRunner(extraEnv: ProcessCommandRunner.gcloudEnv, registry: .shared))
-        await publisher.sync(recordJSONs: records, threshold: AlertThreshold(errorCount: errorThreshold))
+        guard cloudSyncEnabled, config.isConfigured else { return nil }
+        return RemotePublisher(config: config, runner: ProcessCommandRunner(extraEnv: ProcessCommandRunner.gcloudEnv, registry: .shared))
+    }
+
+    /// Yesterday's summary, once the morning backfill has completed yesterday's hourly records.
+    /// Shares the gate with hourly runs, which take priority; a failure is retried once per clock hour.
+    private func runDailyIfDue(coveredUntil: Date?) {
+        let now = Date()
+        let (day, start, end) = Scheduler.dailySummaryWindow(now: now)
+        guard phase != .running, Scheduler.isDailySummaryDue(
+            now: now, coveredUntil: coveredUntil,
+            summaryExists: RunStore.dailySummary(dir: Paths.dailyDir, day: day) != nil,
+            lastFailedAttempt: lastFailedDailyAttempt) else { return }
+        Task {
+            guard await gate.tryAcquire() else { return }
+            defer { Task { await gate.release() } }
+            let started = Date()
+            // The menu keeps reporting the hourly state (a failed hourly run must stay visible).
+            let dailyFailedNote = " · daily summary failed"
+            let (hourlyPhase, hourlySummary) = (phase, summary.replacingOccurrences(of: dailyFailedNote, with: ""))
+            phase = .running
+            let tool = analysisTool
+            summary = "Writing the \(day) daily summary with \(tool.displayName)…"
+            _ = await makeJob(tool).runDailySummary(day: day, start: start, end: end)
+            let written = RunStore.dailySummary(dir: Paths.dailyDir, day: day, since: started)
+            (phase, summary) = (hourlyPhase, hourlySummary)
+            guard let written else {
+                lastFailedDailyAttempt = started
+                summary += dailyFailedNote
+                return
+            }
+            await cloudPublisher?.publishDaily(day: day, json: written.json, headline: written.headline)
+        }
+    }
+
+    private func makeJob(_ tool: AnalysisTool) -> AnalysisJob {
+        AnalysisJob(runner: ProcessCommandRunner(extraEnv: ProcessCommandRunner.gcloudEnv, registry: .shared),
+                    serverRepoPath: serverRepoPath, tool: tool)
     }
 
     func refreshSummary(jobOK: Bool = true) {

@@ -123,4 +123,13 @@ public struct RemotePublisher: Sendable {
         guard let alert = ThresholdEvaluator.worstAlert(recordJSONs: recordJSONs, threshold: threshold) else { return }
         for device in await pushTokens(token: token) { await sendPush(alert, to: device, oauth: token) }
     }
+
+    /// Publish one daily summary to /daily/<day> and push its headline. Best-effort like `sync`;
+    /// no push when the write fails, so a notification never points at a summary that isn't there.
+    public func publishDaily(day: String, json: Data, headline: String) async {
+        guard config.isConfigured, let token = await accessToken(),
+              await putRecord(id: day, json: json, token: token, path: "daily") else { return }
+        let alert = Alert(title: "InkPal Monitor 日报 \(day)", body: headline)
+        for device in await pushTokens(token: token) { await sendPush(alert, to: device, oauth: token) }
+    }
 }

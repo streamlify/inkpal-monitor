@@ -47,13 +47,25 @@ public struct AnalysisJob: Sendable {
         analysisPrompt(windowHours: windowHours, trigger: trigger, tool: .claudeCode)
     }
 
-    public static func analysisPrompt(windowHours: Int, trigger: String, tool: AnalysisTool, anchor: Date = Date()) -> String {
-        let toolInstructions = switch tool {
-        case .claudeCode:
-            "运行 IP_Error_Analysis skill"
-        case .codex:
-            "先完整读取并遵循 .claude/skills/IP_Error_Analysis/SKILL.md，然后按该 skill 执行分析"
+    static func skillInstruction(_ tool: AnalysisTool) -> String {
+        switch tool {
+        case .claudeCode: "运行 IP_Error_Analysis skill"
+        case .codex: "先完整读取并遵循 .claude/skills/IP_Error_Analysis/SKILL.md，然后按该 skill 执行分析"
         }
+    }
+
+    /// The once-a-day summary of local day `day`, i.e. [start, end): reads its hourly records, writes daily/<day>.json.
+    public static func dailyPrompt(day: String, start: Date, end: Date, tool: AnalysisTool) -> String {
+        let fmt = ISO8601DateFormatter()
+        let hours = Int(end.timeIntervalSince(start) / 3600)
+        let output = Paths.dailyDir.appendingPathComponent("\(day).json").path
+        return "\(skillInstruction(tool))：按 SKILL.md 的「Daily」一节写日报，D=\(day)，"
+            + "即 UTC [\(fmt.string(from: start)), \(fmt.string(from: end)))，应有 \(hours) 个小时。"
+            + "记录目录：\(Paths.runsDir.path)。输出路径：\(output)。只读本地记录，不拉日志、不改 RunRecord。"
+    }
+
+    public static func analysisPrompt(windowHours: Int, trigger: String, tool: AnalysisTool, anchor: Date = Date()) -> String {
+        let toolInstructions = skillInstruction(tool)
         let fmt = ISO8601DateFormatter()
         let spanEnd = Scheduler.hourStart(anchor)
         let spanStart = spanEnd.addingTimeInterval(TimeInterval(-3600 * windowHours))
@@ -87,7 +99,14 @@ public struct AnalysisJob: Sendable {
         }
     }
     public func runAnalysis(windowHours: Int, trigger: String, anchor: Date = Date(), timeout: TimeInterval = Defaults.analysisTimeout) async -> AnalysisOutcome {
-        let prompt = Self.analysisPrompt(windowHours: windowHours, trigger: trigger, tool: tool, anchor: anchor)
+        await run(Self.analysisPrompt(windowHours: windowHours, trigger: trigger, tool: tool, anchor: anchor), timeout: timeout)
+    }
+
+    public func runDailySummary(day: String, start: Date, end: Date) async -> AnalysisOutcome {
+        await run(Self.dailyPrompt(day: day, start: start, end: end, tool: tool), timeout: Defaults.dailySummaryTimeout)
+    }
+
+    private func run(_ prompt: String, timeout: TimeInterval) async -> AnalysisOutcome {
         switch tool {
         case .claudeCode:
             return await runClaude(prompt, timeout: timeout)

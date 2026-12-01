@@ -104,4 +104,22 @@ final class ClaudeJobTests: XCTestCase {
         await gate.release(); let third = await gate.tryAcquire()
         XCTAssertTrue(third)
     }
+    func testDailySummaryRunsCodexOnTheDaySkillWithExplicitPaths() async {
+        let mock = MockCommandRunner(stdout: "done")
+        let job = AnalysisJob(runner: mock, serverRepoPath: "/repo", tool: .codex)
+        let iso = ISO8601DateFormatter()
+        let start = iso.date(from: "2026-06-15T14:00:00Z")!, end = iso.date(from: "2026-06-16T14:00:00Z")!
+        let o = await job.runDailySummary(day: "2026-06-16", start: start, end: end)
+        XCTAssertTrue(o.ok)
+        let c = mock.calls[0]
+        XCTAssertEqual(c.exe, "codex")
+        XCTAssertEqual(c.cwd, "/repo")
+        XCTAssertEqual(c.args, AnalysisJob.codexArgs(serverRepoPath: "/repo"))
+        XCTAssertTrue(c.stdin!.contains(".claude/skills/IP_Error_Analysis/SKILL.md"))
+        XCTAssertTrue(c.stdin!.contains("Daily"))
+        XCTAssertTrue(c.stdin!.contains("D=2026-06-16"))
+        XCTAssertTrue(c.stdin!.contains("UTC [2026-06-15T14:00:00Z, 2026-06-16T14:00:00Z)，应有 24 个小时"))
+        XCTAssertTrue(c.stdin!.contains(Paths.runsDir.path))
+        XCTAssertTrue(c.stdin!.contains(Paths.dailyDir.appendingPathComponent("2026-06-16.json").path))
+    }
 }

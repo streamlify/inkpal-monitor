@@ -45,4 +45,30 @@ final class SchedulerTests: XCTestCase {
         XCTAssertNil(Scheduler.dueMonitorHours(now: d("2026-06-17 03:00"), lastScheduledEnd: nil, configuredIntervalHours: 1))
         XCTAssertEqual(Scheduler.dueMonitorHours(now: d("2026-06-17 08:00"), lastScheduledEnd: nil, configuredIntervalHours: 1), 1)
     }
+    func testDailySummaryIsForYesterdayOnceItIsFullyCovered() {
+        let now = d("2026-06-17 08:30")
+        let w = Scheduler.dailySummaryWindow(now: now)
+        XCTAssertEqual(w.day, "2026-06-16")
+        XCTAssertEqual(w.start, d("2026-06-16 00:00"))
+        XCTAssertEqual(w.end, d("2026-06-17 00:00"))
+        XCTAssertTrue(Scheduler.isDailySummaryDue(now: now, coveredUntil: d("2026-06-17 08:00"), summaryExists: false))
+        XCTAssertTrue(Scheduler.isDailySummaryDue(now: now, coveredUntil: d("2026-06-17 00:00"), summaryExists: false))
+        XCTAssertFalse(Scheduler.isDailySummaryDue(now: now, coveredUntil: d("2026-06-16 23:00"), summaryExists: false))   // 23:00 hour still owed
+        XCTAssertFalse(Scheduler.isDailySummaryDue(now: now, coveredUntil: nil, summaryExists: false))
+        XCTAssertFalse(Scheduler.isDailySummaryDue(now: now, coveredUntil: d("2026-06-17 08:00"), summaryExists: true))
+        XCTAssertFalse(Scheduler.isDailySummaryDue(now: d("2026-06-17 07:59"), coveredUntil: d("2026-06-17 07:00"), summaryExists: false))
+    }
+    func testDailySummaryRetriesAFailureOncePerClockHour() {
+        let covered = d("2026-06-17 08:00"), failed = d("2026-06-17 08:30")
+        XCTAssertFalse(Scheduler.isDailySummaryDue(now: d("2026-06-17 08:59"), coveredUntil: covered, summaryExists: false, lastFailedAttempt: failed))
+        XCTAssertTrue(Scheduler.isDailySummaryDue(now: d("2026-06-17 09:00"), coveredUntil: covered, summaryExists: false, lastFailedAttempt: failed))
+    }
+    func testDailySummaryWindowFollowsDaylightSaving() {
+        var melbourne = Calendar(identifier: .gregorian)
+        melbourne.timeZone = TimeZone(identifier: "Australia/Melbourne")!
+        let now = ISO8601DateFormatter().date(from: "2026-10-04T22:30:00Z")!          // 2026-10-05 09:30 AEDT
+        let w = Scheduler.dailySummaryWindow(now: now, calendar: melbourne)
+        XCTAssertEqual(w.day, "2026-10-04")                                            // clocks went forward that night
+        XCTAssertEqual(w.end.timeIntervalSince(w.start), 23 * 3600)
+    }
 }

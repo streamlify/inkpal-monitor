@@ -47,7 +47,7 @@
 <main>
 
 <h1 id="goal">Super Monitor — 小时级去 LLM + 每日总结</h1>
-<p><b>日期：</b>2026-12-01　<b>状态：</b>5 项决定按建议采纳；阶段 1 已实现（未提交），阶段 2、3 未开始。　<b>范围：</b>只涉及自动运行（scheduled / catchup）；手动「Analyze now」和 Terminal 模式不变，继续走 LLM。</p>
+<p><b>日期：</b>2026-12-01　<b>状态：</b>5 项决定按建议采纳；阶段 1、2 已上线（2026-12-01），阶段 2 并行观察中，阶段 3 未开始。　<b>范围：</b>只涉及自动运行（scheduled / catchup）；手动「Analyze now」和 Terminal 模式不变，继续走 LLM。</p>
 
 <div class="callout done"><b>结论：</b>可行，但有一个真实的取舍。小时级的拉日志、分类、趋势、写记录已经全部由 <code>analyze_hourly.py</code> 确定性完成，App 可以直接跑脚本。Codex 目前真正在做的是两件脚本做不了的事：判断 extract 规则是否「污染」、给未知签名改判。把这两件挪到每天一次，代价是<b>发现时间从 2 小时变成最迟隔天早上</b>。这个代价接不接受由你决定（见<a href="#decide">第 1 项</a>）。</div>
 

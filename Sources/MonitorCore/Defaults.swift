@@ -6,6 +6,7 @@ public enum Defaults {
     public static let codexReasoningEffort = "medium"
     public static let monitorIntervalHours = 1
     public static let analysisTimeout: TimeInterval = 600   // 10 min hard cap per claude -p run
+    public static let dailySummaryTimeout: TimeInterval = 1200   // reads a day plus a 7-day baseline of records
     /// The only account with log-view access to powerful-vertex-383101; the active gcloud account
     /// can silently be a different login (FatSecret work), so every gcloud call must pin it.
     public static let gcloudAccount = "webmeldev@gmail.com"
