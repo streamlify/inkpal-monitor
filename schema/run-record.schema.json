@@ -115,6 +115,56 @@
               "warning"
             ],
             "description": "Written by analyze_hourly.py; readers fall back to the per-key table in charts.js / treat missing as error."
+          },
+          "lanes": {
+            "type": "array",
+            "description": "Incidents in this category by model (or alias when no model) and provider, most first. Absent on records written before this field existed.",
+            "items": {
+              "type": "object",
+              "required": [
+                "model",
+                "provider",
+                "count"
+              ],
+              "properties": {
+                "model": {
+                  "type": "string"
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "unknownSignatures": {
+      "type": "array",
+      "description": "其他 incidents no rule recognizes, grouped by a normalized family key. isNew = the family is absent from every hourly record ending in the 7 days before this hour. Absent on records written before this field existed.",
+      "items": {
+        "type": "object",
+        "required": [
+          "family",
+          "count",
+          "sample",
+          "isNew"
+        ],
+        "properties": {
+          "family": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "sample": {
+            "type": "string"
+          },
+          "isNew": {
+            "type": "boolean"
           }
         }
       }

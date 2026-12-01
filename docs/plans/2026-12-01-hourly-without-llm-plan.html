@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Super Monitor — 小时级去 LLM + 每日总结</title>
+<style>
+  body{margin:0;font-family:-apple-system,"PingFang SC",sans-serif;color:#1d1d1f;background:#fafafa;line-height:1.65}
+  .layout{display:flex} nav{width:280px;flex-shrink:0;position:sticky;top:0;height:100vh;overflow-y:auto;background:#fff;border-right:1px solid #e2e2e2;padding:20px 14px;font-size:13px;box-sizing:border-box}
+  nav a{display:block;padding:4px 8px;color:#1d1d1f;text-decoration:none;border-radius:6px} nav a:hover{background:#eef4fb;color:#0a66c2}
+  nav .sub{padding-left:20px;font-size:12.5px;color:#555}
+  main{flex:1;max-width:920px;padding:36px 44px 80px;min-width:0}
+  h1{font-size:24px;margin-bottom:4px} h2{font-size:20px;margin:38px 0 10px;padding-bottom:6px;border-bottom:2px solid #0a66c2} h3{font-size:15.5px;margin:22px 0 6px}
+  p,li{font-size:14px} table{border-collapse:collapse;width:100%;background:#fff;font-size:13px;margin:12px 0}
+  th,td{border:1px solid #e2e2e2;padding:6px 10px;text-align:left;vertical-align:top} th{background:#f0f3f7}
+  pre{background:#f4f4f6;border:1px solid #e2e2e2;border-radius:8px;padding:12px 14px;overflow-x:auto;font-size:12.5px;line-height:1.5}
+  code{font-family:"SF Mono",Menlo,monospace;font-size:.92em;background:#f4f4f6;padding:1px 4px;border-radius:4px} pre code{background:none;padding:0}
+  .callout{border-left:4px solid #0a66c2;background:#eef4fb;padding:8px 14px;border-radius:0 8px 8px 0;margin:12px 0;font-size:13.5px}
+  .warn{border-left-color:#d97706;background:#fef6e7} .bad{border-left-color:#dc2626;background:#fdecec} .done{border-left-color:#16a34a;background:#edf7ee}
+  .num{text-align:right;font-family:"SF Mono",Menlo,monospace;white-space:nowrap}
+  .pick{background:#edf7ee}
+  @media (max-width:820px){.layout{display:block} nav{position:static;width:auto;height:auto;border-right:0;border-bottom:1px solid #e2e2e2} main{padding:24px 16px 60px}}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <a href="#goal">结论与目标</a>
+  <a href="#baseline">实测基线</a>
+  <a href="#correction" class="sub">对之前说法的修正</a>
+  <a href="#noise" class="sub">为什么现在每次都推送</a>
+  <a href="#unknown" class="sub">未知签名的真实频率</a>
+  <a href="#design">设计</a>
+  <a href="#flow" class="sub">前后流程对比</a>
+  <a href="#owner" class="sub">谁决定「要不要推」</a>
+  <a href="#rules" class="sub">推送规则与预计次数</a>
+  <a href="#daily" class="sub">每日总结</a>
+  <a href="#changes">改动点</a>
+  <a href="#server" class="sub">server repo（脚本 / skill）</a>
+  <a href="#monitor" class="sub">super-monitor（App）</a>
+  <a href="#phases">分阶段上线</a>
+  <a href="#decide">需要你决定的 5 件事</a>
+  <a href="#risk">风险与已知上限</a>
+  <a href="#accept">验收</a>
+  <a href="#nope">明确不做</a>
+  <a href="#evidence">证据的局限</a>
+</nav>
+<main>
+
+<h1 id="goal">Super Monitor — 小时级去 LLM + 每日总结</h1>
+<p><b>日期：</b>2026-12-01　<b>状态：</b>5 项决定按建议采纳；阶段 1 已实现（未提交），阶段 2、3 未开始。　<b>范围：</b>只涉及自动运行（scheduled / catchup）；手动「Analyze now」和 Terminal 模式不变，继续走 LLM。</p>
+
+<div class="callout done"><b>结论：</b>可行，但有一个真实的取舍。小时级的拉日志、分类、趋势、写记录已经全部由 <code>analyze_hourly.py</code> 确定性完成，App 可以直接跑脚本。Codex 目前真正在做的是两件脚本做不了的事：判断 extract 规则是否「污染」、给未知签名改判。把这两件挪到每天一次，代价是<b>发现时间从 2 小时变成最迟隔天早上</b>。这个代价接不接受由你决定（见<a href="#decide">第 1 项</a>）。</div>
+
+<h3>目标</h3>
+<ul>
+  <li>小时级数据不再依赖 LLM 额度。今天 Codex 额度耗尽，10:00–15:00 五个小时没有数据。</li>
+  <li>推送只在值得看的时候发。现在的规则在 11 月的 <b>239 次运行里成立了 239 次</b>。</li>
+  <li>LLM 每天用一次，做它擅长的事：总结、语义判断、给新签名提规则建议。</li>
+</ul>
+
+<h2 id="baseline">实测基线</h2>
+<p>数据来源：<code>~/Library/Application Support/InkPalMonitor/runs</code> 里 11-01 以来的 735 条自动小时记录（239 次运行），以及 <code>~/.codex/sessions</code> 里 11-22 → 12-01 的 67 个监控会话。</p>
+
+<table>
+  <tr><th>项</th><th>值</th><th>取证方式</th></tr>
+  <tr><td>小时记录的 <code>status</code></td><td class="num">734 条 attention / 1 条 ok</td><td>读记录</td></tr>
+  <tr><td>推送规则成立的运行</td><td class="num">239 / 239</td><td>用 <code>ThresholdEvaluator.evaluate</code> 的条件重算</td></tr>
+  <tr><td>LLM 调用</td><td class="num">约 8 次/天</td><td>2 小时间隔，08:00–24:00；11-28 至 11-30 每天 8–11 个会话</td></tr>
+  <tr><td>Codex 在脚本之后又重写记录的会话</td><td class="num">61 / 67</td><td>会话日志里 <code>WROTE</code> 之后再次出现 <code>.json.tmp</code></td></tr>
+  <tr><td>类别计数被 Codex 改过的小时</td><td class="num">79 / 198</td><td>脚本 stdout 的 <code>HOUR</code> 行对比磁盘上的最终记录</td></tr>
+  <tr><td>含非脚本 attention 项的记录</td><td class="num">692 / 735</td><td>按脚本固定格式 <code>X N 起(上期 M)</code> 区分</td></tr>
+  <tr><td>其中 extract 污染</td><td class="num">589 小时，31 天</td><td>attention 项以「extract 污染」开头</td></tr>
+  <tr><td>不经 agent 直接跑脚本</td><td class="num">24 秒，退出码 0</td><td>今天对 14:00 这一小时做 <code>--dry-run</code>（只读，不写记录）</td></tr>
+  <tr><td>今天因额度耗尽的失败调用</td><td class="num">约 300 次，5 小时无数据</td><td>会话日志 <code>You've hit your usage limit</code></td></tr>
+</table>
+
+<h3 id="correction">对之前说法的修正</h3>
+<div class="callout warn">我之前说「Codex 改了多少条记录没法量化」「小时级基本不需要 Codex」。前半句现在量化了，后半句要收紧：Codex 在 91% 的运行里改了记录，40% 的小时里改了类别计数。它<b>不是可有可无</b>，只是它做的事大部分是重复劳动（见下），剩下的可以按天做。</div>
+<table>
+  <tr><th>Codex 做的事</th><th>频率</th><th>去掉小时级 LLM 后怎么办</th></tr>
+  <tr><td>判断 extract 新规则是否污染</td><td class="num">589 / 735 小时</td><td>挪到每日总结。记录里已存 <code>extract.acceptedRules</code>（规则 + 作者原话），不用重拉日志。</td></tr>
+  <tr><td>把「其他」改判到已知类别</td><td class="num">71 / 198 小时</td><td>大部分是同 5 个签名家族每小时重复改判，补进脚本规则即可（见<a href="#unknown">下节</a>）。</td></tr>
+  <tr><td>集中度判断（如「空响应集中 DeepSeek」）</td><td class="num">约 150 条</td><td>挪到每日总结。脚本的 <code>LANES</code> 数据需要落进记录。</td></tr>
+  <tr><td>运行脚本本身</td><td class="num">每次</td><td>App 直接起进程。</td></tr>
+</table>
+
+<h3 id="noise">为什么现在每次都推送</h3>
+<p>推送条件在 <code>Sources/MonitorCore/ThresholdEvaluator.swift</code>：<code>status != "ok" || slow ≥ 10/h || error 总数 ≥ 阈值</code>。第一项几乎恒为真，原因有两层：</p>
+<table>
+  <tr><th>来源</th><th>规则</th><th>11 月命中</th></tr>
+  <tr><td rowspan="3">脚本 <code>verdict_for</code></td><td>与<b>上一个小时</b>比翻倍，或上小时为 0 本小时出现（非稳定类别）</td><td>每类 130–220 小时</td></tr>
+  <tr><td>作者抱怨 ≥ 3</td><td class="num">512 小时</td></tr>
+  <tr><td>「其他」≥ 3</td><td class="num">259 小时</td></tr>
+  <tr><td>Codex 追加</td><td>extract 污染</td><td class="num">589 小时</td></tr>
+</table>
+<p>小时环比在低流量下天然抖动（0 → 1 就算「新出现」），所以 <code>status</code> 失去了区分度。你要的「已知 error 超过一定数量」其实已经存在（Settings 里的 <code>errorThreshold</code>，当前 20），只是被 <code>status</code> 盖住了。</p>
+
+<h3 id="unknown">未知签名的真实频率</h3>
+<p>10 天里有 143 个小时出现 <code>UNCLASSIFIED</code>。按原始签名算有 56 种，但去掉模型名和数字后归成家族只有约 9 个真实家族：</p>
+<table>
+  <tr><th>家族（签名前缀）</th><th>出现小时数</th><th>首次出现</th></tr>
+  <tr><td><code>non-stream deadline</code></td><td class="num">73</td><td>11-22</td></tr>
+  <tr><td><code>error non-stream</code></td><td class="num">64</td><td>11-22</td></tr>
+  <tr><td><code>non-stream budget spent</code></td><td class="num">58</td><td>11-22</td></tr>
+  <tr><td><code>--cb-- refusal eval</code></td><td class="num">34</td><td>11-22</td></tr>
+  <tr><td><code>error stream</code></td><td class="num">31</td><td>11-22</td></tr>
+  <tr><td>其余 4 个（TTS 空音频、<code>generate_v#</code> 路由异常等）</td><td class="num">1–4</td><td>11-23 之后</td></tr>
+</table>
+<p>前 5 个家族每小时都被 Codex 重新改判一次，但改判结果从没回写成脚本规则。补上规则后，「出现新家族」在这 10 天里是<b>每天 0–1 次</b>，可以直接当推送条件。</p>
+
+<h2 id="design">设计</h2>
+
+<h3 id="flow">前后流程对比</h3>
+<table>
+  <tr><th></th><th>现在</th><th>改后</th></tr>
+  <tr><td>每 2 小时</td><td>App → Codex → 读 SKILL.md → 跑脚本 → 复核并改记录</td><td>App → 直接跑脚本</td></tr>
+  <tr><td>耗时</td><td>几分钟，上限 10 分钟</td><td>约 24 秒（1 小时窗口实测，时间都花在 gcloud 拉取上）</td></tr>
+  <tr><td>失败模式</td><td>LLM 额度、LLM 改坏记录、gcloud 失败</td><td>gcloud 失败</td></tr>
+  <tr><td>推送</td><td>每次运行都满足条件</td><td>超阈值、出现新签名家族、extract 硬失败时</td></tr>
+  <tr><td>每天 08:00 后</td><td>—</td><td>LLM 读昨天 24 条记录，写日报，推送一次</td></tr>
+  <tr><td>LLM 调用</td><td class="num">约 8 次/天</td><td class="num">1 次/天</td></tr>
+</table>
+
+<h3 id="owner">谁决定「要不要推」</h3>
+<p>不新增判定点，只让现有的各归其位：</p>
+<table>
+  <tr><th>判定</th><th>归属</th><th>变化</th></tr>
+  <tr><td>记录级 <code>status</code></td><td>脚本</td><td><b>收紧</b>：只在有「告警理由」时为 attention（见下）。</td></tr>
+  <tr><td>类别级 <code>verdict</code>（看板行高亮）</td><td>脚本</td><td>不变。它是展示信息，不再决定 <code>status</code>。</td></tr>
+  <tr><td>error 总数阈值、Slow Stream 阈值</td><td><code>ThresholdEvaluator</code>（用户设置）</td><td>代码不变。</td></tr>
+  <tr><td>看板的状态圆点</td><td><code>web/app.js runStats</code></td><td>代码不变。<code>status</code> 有了区分度，圆点自然恢复意义。</td></tr>
+</table>
+<p>脚本的<b>告警理由</b>（任一成立则 <code>status = attention</code>，并排在 <code>attentionItems</code> 最前，推送正文取第一条）：</p>
+<ul>
+  <li>出现过去 7 天记录里没有的未知签名家族；</li>
+  <li>extract 拒答到最后一跳，或输出不合语法（脚本已有的确定性判断，11 月至多 13 小时）；</li>
+  <li>CB 降权达到阈值（见<a href="#decide">第 3 项</a>）。</li>
+</ul>
+<p>从告警理由里<b>移除</b>：小时环比翻倍 / 新出现、作者抱怨 ≥ 3、「其他」≥ 3、extract 接受率偏高。它们仍作为普通 <code>attentionItems</code> 留在记录里供看板和日报用，只是不再触发 <code>status</code>。</p>
+
+<h3 id="rules">推送规则与预计次数</h3>
+<p>在 11 月的记录上回放各条件（一次运行里多条记录合并成一次推送）：</p>
+<table>
+  <tr><th>条件</th><th>命中小时</th><th>天数</th><th>约推送次数</th></tr>
+  <tr><td>现状：<code>status != ok</code></td><td class="num">734</td><td class="num">31</td><td class="num">239</td></tr>
+  <tr><td>error 总数 ≥ 20（你现在的设置）</td><td class="num">53</td><td class="num">16</td><td class="num">38</td></tr>
+  <tr><td>error 总数 ≥ 50</td><td class="num">15</td><td class="num">8</td><td class="num">—</td></tr>
+  <tr><td>Slow Stream ≥ 10/h（现有规则）</td><td class="num">85</td><td class="num">29</td><td class="num">56</td></tr>
+  <tr><td>Slow Stream ≥ 20/h</td><td class="num">16</td><td class="num">7</td><td class="num">8</td></tr>
+  <tr class="pick"><td><b>建议</b>：error ≥ 20 ∪ extract 硬失败 ∪ CB ≥ 10 ∪ Slow ≥ 20</td><td class="num">69</td><td class="num">20</td><td class="num">47</td></tr>
+  <tr><td>同上但 Slow 保持 ≥ 10</td><td class="num">131</td><td class="num">29</td><td class="num">81</td></tr>
+</table>
+<p>建议组合约 <b>47 次/月</b>（现在 239 次），另加新签名家族（估计每天 0–1 次）和每天一条日报。</p>
+<div class="callout">我没有采用「相对 7 天基线」的规则。它在 11 月命中 61 小时，比绝对阈值多抓到的 45 小时里，绝大多数是「其他」10–13 条这种量级。你提的是「超过一定数量」，现有的 <code>errorThreshold</code> 设置就是这个，不需要新机制；觉得漏了就把阈值调低。</div>
+<p>11-18 那次事故（「其他」一小时 12,723 条）所有候选规则都能抓到。</p>
+
+<h3 id="daily">每日总结</h3>
+<table>
+  <tr><th>项</th><th>设计</th></tr>
+  <tr><td>触发</td><td>本地 08:00 之后、晨间回填成功、昨天的日报文件还不存在时，App 触发一次。失败时每个整点小时最多重试一次（沿用今天加的退避），当天结束后放弃。</td></tr>
+  <tr><td>输入</td><td>昨天的 24 条小时记录（本地文件）。不重拉日志。</td></tr>
+  <tr><td>工具</td><td>Settings 里选的分析工具（现在是 Codex，sol + medium）。</td></tr>
+  <tr><td>LLM 做什么</td><td>
+    1. 当日总结：流量、错误率、主要类别相对前 7 天的变化。<br>
+    2. extract 污染：逐条判断 <code>acceptedRules</code> 是不是把剧情当成了写作规则。<br>
+    3. 未知签名：给每个家族归类，并写出建议补进脚本的匹配规则。<b>只建议，不自动改脚本</b>。<br>
+    4. 集中度和作者抱怨：是否集中在某个 model / provider。</td></tr>
+  <tr><td>输出</td><td><code>~/Library/Application Support/InkPalMonitor/daily/&lt;YYYY-MM-DD&gt;.json</code>。放在 <code>runs/</code> 之外，所以水位线、验收、看板索引都不受影响。</td></tr>
+  <tr><td>推送</td><td>每天一条，正文是总结的第一句。</td></tr>
+  <tr><td>失败影响</td><td>只是当天没有日报。小时级数据和阈值推送不受影响。</td></tr>
+</table>
+
+<h2 id="changes">改动点</h2>
+
+<h3 id="server">server repo（<code>.claude/skills/IP_Error_Analysis</code>）</h3>
+<p>这部分在另一个仓库，动之前需要你点头。</p>
+<table>
+  <tr><th>编号</th><th>改动</th><th>位置</th></tr>
+  <tr><td>S1</td><td>给 5 个高频未知家族补分类规则。<b>归到哪一类待确认</b>：从 Codex 的改判结果看，去向主要是「限流 / fallback」（+33 小时）和「Content filter」（+29 小时），实现时逐个核对它当时的改判。</td><td><code>classify_non_parser</code></td></tr>
+  <tr><td>S2</td><td>把未知签名家族写进记录：<code>unknownSignatures: [{family, count, sample, isNew}]</code>。<code>isNew</code> = 过去 7 天的记录里没有这个家族（脚本本来就加载了历史记录）。</td><td><code>build_record</code></td></tr>
+  <tr><td>S3</td><td>把每个类别的 model/provider 分布（现在只打印成 <code>LANES</code>）写进记录，供日报判断集中度。</td><td><code>build_record</code></td></tr>
+  <tr><td>S4</td><td><code>status</code> 改为只由告警理由决定；告警理由排在 <code>attentionItems</code> 最前。</td><td><code>build_record</code> 的 <code>status =</code> 一行</td></tr>
+  <tr><td>S5</td><td>SKILL.md：「Automatic」一节改成「App 直接跑脚本，agent 不参与」；新增「Daily」一节，写明输入、四项任务和输出格式。</td><td>SKILL.md</td></tr>
+</table>
+<p>家族归一规则：小写 → 数字和长十六进制串替换成 <code>#</code> → 在第一个 <code> - </code>、<code>: </code>、<code> alias=</code>、<code> model=</code> 处截断 → 取前 40 字符。这是个朴素的前缀启发式，上限见<a href="#risk">风险</a>。</p>
+<p>schema 和 <code>tools/validate_run.py</code> 不限制额外字段（<code>extract</code> 就是先例），S2、S3 不需要改 schema 就能通过校验；为了文档完整建议顺手把新字段补进 schema。</p>
+
+<h3 id="monitor">super-monitor（本仓库）</h3>
+<table>
+  <tr><th>编号</th><th>改动</th><th>位置</th></tr>
+  <tr><td>M1</td><td>自动触发时直接运行脚本：<code>python3 &lt;repo&gt;/.claude/skills/IP_Error_Analysis/scripts/analyze_hourly.py --start … --end … --trigger …</code>。成功 = 退出码 0，再加现有的 <code>hasCompleteRun</code> 验收。</td><td><code>AnalysisJob.runAnalysis</code></td></tr>
+  <tr><td>M2</td><td>删除 prompt 里只为自动模式服务的文字（冻结窗口、scheduled / catchup 说明）。手动 prompt 保留。</td><td><code>AnalysisJob.analysisPrompt</code></td></tr>
+  <tr><td>M3</td><td>每日总结的触发判断和运行。</td><td><code>Scheduler</code>（何时该跑）、<code>AppState</code>（触发）、<code>AnalysisJob</code>（daily prompt）</td></tr>
+  <tr><td>M4</td><td>日报发布到 RTDB 的 <code>/daily/&lt;date&gt;</code> 并推送一条。</td><td><code>RemotePublisher</code></td></tr>
+  <tr><td>M5</td><td>若采纳 Slow ≥ 20：改两处同步的常量。</td><td><code>AlertThreshold.slowStreamPerHour</code> 默认值、<code>web/app.js</code> 的 <code>SLOW_ALERT_PER_H</code></td></tr>
+</table>
+<p><code>ThresholdEvaluator.evaluate</code> 的逻辑不用改。Settings 里的「分析工具」选项保留，含义变成「手动运行和每日总结用哪个工具」。</p>
+
+<h2 id="phases">分阶段上线</h2>
+<p>原则是<b>先加后减</b>，中间没有「污染没人看」的空窗。</p>
+<table>
+  <tr><th>阶段</th><th>内容</th><th>这一阶段结束时</th></tr>
+  <tr><td>1　只加</td><td>S1、S2、S3</td><td>小时级仍由 Codex 跑。记录里多了未知家族和分布数据，「其他」明显减少。</td></tr>
+  <tr><td>2　日报并行</td><td>S5 的 Daily 一节、M3、M4</td><td>日报和小时级 Codex 同时在跑。<b>用几天对比</b>：日报判出的污染条目，是否覆盖了 Codex 当天各小时判出的那些。</td></tr>
+  <tr><td>3　切换</td><td>M1、M2、S4、S5 的 Automatic 一节、M5</td><td>小时级不再调用 LLM，推送降到预计水平。</td></tr>
+</table>
+<p>每个阶段结束后等你看过再进下一个。阶段 2 的对比如果显示日报漏判明显，就停在阶段 2，不做切换。</p>
+
+<h2 id="decide">需要你决定的 5 件事</h2>
+<table>
+  <tr><th>#</th><th>问题</th><th>数据</th><th>我的建议</th></tr>
+  <tr><td>1</td><td>extract 污染从每 2 小时发现变成隔天早上发现，接受吗？</td><td>污染是常态：589 / 735 小时都有。它不是突发事故，每小时提醒一次没有带来行动。</td><td>接受。</td></tr>
+  <tr><td>2</td><td>Slow Stream 推送阈值</td><td>≥ 10/h：56 次/月，29 天。≥ 20/h：8 次/月，7 天。</td><td>提到 20。保持 10 的话它会成为最大的推送来源。</td></tr>
+  <tr><td>3</td><td>CB 降权多少条算告警</td><td>&gt; 0（现状）：54 小时，20 天。≥ 10：12 小时，5 天。</td><td>≥ 10。</td></tr>
+  <tr><td>4</td><td>error 总数阈值</td><td>≥ 20：38 次/月。≥ 50：15 小时，8 天。</td><td>保持 20，跑两周再看。</td></tr>
+  <tr><td>5</td><td>日报在哪看</td><td>—</td><td>先只做推送 + 本地文件 + RTDB。看板上的日报页等用过一阵再决定要不要做。</td></tr>
+</table>
+
+<h2 id="risk">风险与已知上限</h2>
+<table>
+  <tr><th>风险</th><th>说明</th><th>应对</th></tr>
+  <tr><td>规则滞后</td><td>没有 LLM 每小时兜底后，新出现的错误在被归类前只显示为「其他」加一个新家族。</td><td>新家族首次出现即推送；日报给出规则建议；人工补进脚本。</td></tr>
+  <tr><td>家族归一是朴素启发式</td><td>前缀截断可能把两种不同错误并成一个家族（漏报新错误），或把同一种拆成多个（多推几次）。</td><td>先用。出现误并时改成显式的正则表。</td></tr>
+  <tr><td><code>isNew</code> 受同一小时多条记录影响</td><td>脚本按 <code>window.endUTC</code> 加载历史记录，同一小时有手动记录和自动记录时只留一条。手动记录没有 <code>unknownSignatures</code>，可能让某个家族被重复判为「新」。</td><td>阶段 3 用 <code>isNew</code> 推送前处理（合并同键记录的家族集合）。最坏情况是多推一次。</td></tr>
+  <tr><td>日报质量未验证</td><td>一次读 24 小时的规则，判断可能比逐小时粗。</td><td>阶段 2 并行对比，不达标就不切换。</td></tr>
+  <tr><td>预计推送次数偏乐观</td><td>回放用的是 Codex 改过的记录。脚本原始输出的「其他」更高，S1 上线前 error 总数会更容易过阈值。</td><td>S1 排在最前。切换后第一周实际观察。</td></tr>
+  <tr><td>夜间事故</td><td>11-18 的事故发生在 04:00–06:00，落在夜间静默里，08:00 回填时才会推。</td><td>现有行为，不在本方案范围。</td></tr>
+  <tr><td>脚本路径耦合</td><td>App 直接依赖 server repo 里脚本的路径和参数。</td><td>现在通过 SKILL.md 间接依赖的是同一个脚本，耦合没有变多，只是变直接了。</td></tr>
+</table>
+
+<h2 id="accept">验收</h2>
+<table>
+  <tr><th>项</th><th>怎么验</th></tr>
+  <tr><td>脚本分类</td><td>用 11-22 → 12-01 会话日志里真实的 <code>UNCLASSIFIED</code> 行做输入，5 个家族都落到确认过的类别。先写测试并看它失败。</td></tr>
+  <tr><td>家族归一与 <code>isNew</code></td><td>同一批真实签名：56 种原始签名归成预期家族；7 天内出现过的不标新。</td></tr>
+  <tr><td><code>status</code> 收敛</td><td>在 11 月的记录上重放新规则，attention 的小时数与本文表格同量级（几十，不是 734）。</td></tr>
+  <tr><td>App 直接跑脚本</td><td>单测：自动触发时执行的是 python 和预期参数，不是 codex。真实运行：一个整点后记录落盘，<code>~/.codex/sessions</code> 里没有新会话。</td></tr>
+  <tr><td>额度无关</td><td>把分析工具切到一个不可用的值或断开 LLM，小时记录照常产生。</td></tr>
+  <tr><td>日报</td><td>阶段 2 连续几天，日报的污染判断与当天小时级 Codex 的判断对照，列出差异。</td></tr>
+  <tr><td>推送</td><td>切换后一周，实际推送次数与预计（约 1.5 次/天 + 日报）对照。</td></tr>
+</table>
+
+<h2 id="nope">明确不做</h2>
+<ul>
+  <li><b>相对基线的告警规则。</b>数据见<a href="#rules">推送规则</a>一节。升级条件：绝对阈值调过之后仍然漏报或太吵。</li>
+  <li><b>把阈值传给脚本、让 <code>status</code> 包含总数阈值。</b>看板圆点因此不反映 <code>errorThreshold</code>，这是现有行为，不在这次修。</li>
+  <li><b>LLM 自动修改脚本规则。</b>只给建议，人来改。</li>
+  <li><b>「出现新家族就临时调一次 LLM」。</b>新家族每天 0–1 次，日报足够；真想当场看，手动点 Analyze now。</li>
+  <li><b>按类别单独设阈值的设置界面。</b></li>
+  <li><b>改动手动运行、Terminal 模式、夜间静默、Obsidian 周报。</b></li>
+</ul>
+
+<h2 id="evidence">证据的局限</h2>
+<ul>
+  <li>未知签名的统计只有 10 天（Codex 会话日志从 11-22 起），前两天的「新家族」包含预热，不代表真实新增速度。15 个归一结果里有 6 个是我的正则从输出里误抓的，真实家族约 9 个。</li>
+  <li>推送次数的回放基于 Codex 改过的记录，见风险表。</li>
+  <li>「239 / 239 次运行满足推送条件」是按代码里的条件重算的。云同步是开着的，但我没有核对这些推送是否真的送达了手机。</li>
+  <li>S1 里 5 个家族该归哪一类，我只看到了改判的总体去向，没有逐条核对。</li>
+  <li>日报的质量完全没有实测，这是阶段 2 存在的原因。</li>
+</ul>
+
+</main>
+</div>
+</body>
+</html>
