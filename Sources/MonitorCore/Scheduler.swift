@@ -21,10 +21,13 @@ public enum Scheduler {
     public static func dueMonitorHours(
         now: Date,
         lastScheduledEnd: Date?,
+        lastFailedAttempt: Date? = nil,
         configuredIntervalHours: Int,
         calendar: Calendar = .current
     ) -> Int? {
         if isNightQuietHours(now, calendar: calendar) { return nil }
+        // A failed run writes no record, so it stays owed on every tick. Ceiling: one retry per clock hour, no finer backoff.
+        if let lastFailedAttempt, hourStart(lastFailedAttempt, calendar: calendar) == hourStart(now, calendar: calendar) { return nil }
         guard let lastScheduledEnd else { return 1 }
         let missed = missedHours(now: now, lastRun: lastScheduledEnd, calendar: calendar)
         guard missed > 0 else { return nil }

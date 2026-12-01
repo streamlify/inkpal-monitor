@@ -33,6 +33,7 @@ final class AppState {
     @ObservationIgnored private let gate = JobGate()
     @ObservationIgnored private var server: APIServer?
     @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var lastFailedAutoAttempt: Date?
 
     var iconName: String {
         switch phase {
@@ -91,12 +92,14 @@ final class AppState {
     // Single decision point (per-minute timer + wake handler both route here). The owed span is derived
     // from the records on disk — the end of the last scheduled/catchup hourly coverage to now — so missed
     // OR failed runs self-heal: the next tick still sees the gap and re-covers every missing clock hour.
-    // The configured interval controls when automatic monitoring is due; night hours are held until 08:00.
+    // The configured interval controls when automatic monitoring is due; night hours are held until 08:00;
+    // a failed automatic run is retried once per clock hour.
     private func runDueIfNeeded() {
         let lastEnd = RunStore.scheduledCoverageWatermark(dir: Paths.runsDir)
         guard let hours = Scheduler.dueMonitorHours(
             now: Date(),
             lastScheduledEnd: lastEnd,
+            lastFailedAttempt: lastFailedAutoAttempt,
             configuredIntervalHours: monitorIntervalHours
         ) else { return }
         run(hours: hours, trigger: lastEnd != nil && hours > monitorIntervalHours ? "catchup" : "scheduled")
@@ -140,6 +143,7 @@ final class AppState {
                 let anchorEnd = Scheduler.hourStart(started)
                 let expected = (0..<hours).map { anchorEnd.addingTimeInterval(TimeInterval(-3600 * $0)) }
                 wrote = RunStore.hasCompleteRun(dir: Paths.runsDir, expectedHourEnds: expected, since: started)
+                if !wrote { lastFailedAutoAttempt = started }
             }
             refreshSummary(jobOK: o.ok && wrote)
             if wrote { await publishToCloud(since: started) }

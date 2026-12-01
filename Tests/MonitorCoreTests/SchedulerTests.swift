@@ -30,6 +30,13 @@ final class SchedulerTests: XCTestCase {
         XCTAssertNil(Scheduler.dueMonitorHours(now: d("2026-06-16 15:01"), lastScheduledEnd: d("2026-06-16 12:00"), configuredIntervalHours: 4))
         XCTAssertEqual(Scheduler.dueMonitorHours(now: d("2026-06-16 16:01"), lastScheduledEnd: d("2026-06-16 12:00"), configuredIntervalHours: 4), 4)
     }
+    func testDueMonitorHoursRetriesAFailedRunOncePerClockHour() {
+        let failed = d("2026-06-16 14:01")
+        XCTAssertNil(Scheduler.dueMonitorHours(now: d("2026-06-16 14:02"), lastScheduledEnd: d("2026-06-16 12:00"), lastFailedAttempt: failed, configuredIntervalHours: 2))
+        XCTAssertNil(Scheduler.dueMonitorHours(now: d("2026-06-16 14:59"), lastScheduledEnd: d("2026-06-16 12:00"), lastFailedAttempt: failed, configuredIntervalHours: 2))
+        XCTAssertEqual(Scheduler.dueMonitorHours(now: d("2026-06-16 15:00"), lastScheduledEnd: d("2026-06-16 12:00"), lastFailedAttempt: failed, configuredIntervalHours: 2), 3)
+        XCTAssertNil(Scheduler.dueMonitorHours(now: d("2026-06-16 14:02"), lastScheduledEnd: nil, lastFailedAttempt: failed, configuredIntervalHours: 1))   // A failed first run must not loop either.
+    }
     func testDueMonitorHoursHoldsNightUntilEight() {
         XCTAssertNil(Scheduler.dueMonitorHours(now: d("2026-06-17 07:59"), lastScheduledEnd: d("2026-06-16 23:00"), configuredIntervalHours: 1))
         XCTAssertEqual(Scheduler.dueMonitorHours(now: d("2026-06-17 08:00"), lastScheduledEnd: d("2026-06-16 23:00"), configuredIntervalHours: 1), 9)
