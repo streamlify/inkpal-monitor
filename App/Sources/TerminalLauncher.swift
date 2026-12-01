@@ -18,7 +18,7 @@ enum TerminalLauncher {
         case .claudeCode:
             "claude -p --permission-mode acceptEdits --allowedTools Bash Read Write Edit < \(shellQuote(promptFile.path))"
         case .codex:
-            "codex --ask-for-approval never exec --cd \(shellQuote(repoPath)) --sandbox danger-full-access - < \(shellQuote(promptFile.path))"
+            "codex --ask-for-approval never exec -m \(Defaults.codexModel) -c model_reasoning_effort=\(Defaults.codexReasoningEffort) --cd \(shellQuote(repoPath)) --sandbox danger-full-access - < \(shellQuote(promptFile.path))"
         }
         let script = """
         #!/bin/zsh

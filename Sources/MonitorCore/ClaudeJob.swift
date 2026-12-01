@@ -34,7 +34,7 @@ public struct AnalysisJob: Sendable {
     static let claudeArgs = ["-p", "--model", "sonnet", "--output-format", "json", "--permission-mode", "acceptEdits",
                              "--allowedTools", "Bash", "Read", "Write", "Edit"]
     static func codexArgs(serverRepoPath: String) -> [String] {
-        ["--ask-for-approval", "never", "exec", "--cd", serverRepoPath, "--sandbox", "danger-full-access", "-"]
+        ["--ask-for-approval", "never", "exec", "-m", Defaults.codexModel, "-c", "model_reasoning_effort=\(Defaults.codexReasoningEffort)", "--cd", serverRepoPath, "--sandbox", "danger-full-access", "-"]
     }
 
     /// The analysis prompt — shared by the headless run and the Terminal-visible run (TerminalLauncher).

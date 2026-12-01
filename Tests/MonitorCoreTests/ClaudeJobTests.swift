@@ -39,7 +39,7 @@ final class ClaudeJobTests: XCTestCase {
         let c = mock.calls[0]
         XCTAssertEqual(c.exe, "codex")
         XCTAssertEqual(c.cwd, "/repo")
-        XCTAssertEqual(c.args, ["--ask-for-approval", "never", "exec", "--cd", "/repo", "--sandbox", "danger-full-access", "-"])
+        XCTAssertEqual(c.args, ["--ask-for-approval", "never", "exec", "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=medium", "--cd", "/repo", "--sandbox", "danger-full-access", "-"])
         XCTAssertTrue(c.stdin!.contains(".claude/skills/inkpal-error-analysis/SKILL.md"))
         XCTAssertTrue(c.stdin!.contains("RunRecord"))
     }
