@@ -122,4 +122,17 @@ final class ClaudeJobTests: XCTestCase {
         XCTAssertTrue(c.stdin!.contains(Paths.runsDir.path))
         XCTAssertTrue(c.stdin!.contains(Paths.dailyDir.appendingPathComponent("2026-06-16.json").path))
     }
+    func testFetchLogsRunsTheHourlyScriptWithoutAnLLM() async {
+        let mock = MockCommandRunner(stdout: "WROTE 2 record(s)")
+        let job = AnalysisJob(runner: mock, serverRepoPath: "/repo", tool: .codex)
+        let anchor = ISO8601DateFormatter().date(from: "2026-06-16T03:20:00Z")!
+        let o = await job.fetchLogs(windowHours: 2, trigger: "catchup", anchor: anchor)
+        XCTAssertTrue(o.ok)
+        let c = mock.calls[0]
+        XCTAssertEqual(c.exe, "python3")
+        XCTAssertEqual(c.cwd, "/repo")
+        XCTAssertNil(c.stdin)
+        XCTAssertEqual(c.args, [".claude/skills/IP_Error_Analysis/scripts/analyze_hourly.py",
+                                "--start", "2026-06-16T01:00:00Z", "--end", "2026-06-16T03:00:00Z", "--trigger", "catchup"])
+    }
 }

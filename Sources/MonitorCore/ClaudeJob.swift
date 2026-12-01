@@ -47,6 +47,16 @@ public struct AnalysisJob: Sendable {
         analysisPrompt(windowHours: windowHours, trigger: trigger, tool: .claudeCode)
     }
 
+    /// The deterministic hourly analyzer, relative to the server repo.
+    static let hourlyScript = ".claude/skills/IP_Error_Analysis/scripts/analyze_hourly.py"
+
+    /// The `windowHours` complete clock hours ending at hourStart(anchor), as the script's --start/--end.
+    static func frozenSpan(windowHours: Int, anchor: Date) -> (start: String, end: String) {
+        let fmt = ISO8601DateFormatter()
+        let end = Scheduler.hourStart(anchor)
+        return (fmt.string(from: end.addingTimeInterval(TimeInterval(-3600 * windowHours))), fmt.string(from: end))
+    }
+
     static func skillInstruction(_ tool: AnalysisTool) -> String {
         switch tool {
         case .claudeCode: "运行 IP_Error_Analysis skill"
@@ -66,10 +76,7 @@ public struct AnalysisJob: Sendable {
 
     public static func analysisPrompt(windowHours: Int, trigger: String, tool: AnalysisTool, anchor: Date = Date()) -> String {
         let toolInstructions = skillInstruction(tool)
-        let fmt = ISO8601DateFormatter()
-        let spanEnd = Scheduler.hourStart(anchor)
-        let spanStart = spanEnd.addingTimeInterval(TimeInterval(-3600 * windowHours))
-        let startUTC = fmt.string(from: spanStart), endUTC = fmt.string(from: spanEnd)
+        let (startUTC, endUTC) = frozenSpan(windowHours: windowHours, anchor: anchor)
         let common = """
         \(toolInstructions) 分析生产日志（trigger=\(trigger)）：\
         按 SKILL.md 的定时范围做 error 分类 + Slow Stream（含 slowLanes 按模型分桶）+ 延迟分位 p95/p99，\
@@ -79,7 +86,7 @@ public struct AnalysisJob: Sendable {
         // ID convention: hourly IDs use the analyzed natural hour's local start timestamp
         // (YYYY-MM-DDTHH00), and window.startUTC/endUTC cover [hour start, next hour).
         let autoSpan = " 窗口已冻结为 \(startUTC) → \(endUTC)（最近 \(windowHours) 个已结束的完整自然小时）——"
-            + "直接把这两个值传给技能内脚本：python3 .claude/skills/IP_Error_Analysis/scripts/analyze_hourly.py"
+            + "直接把这两个值传给技能内脚本：python3 \(hourlyScript)"
             + " --start \(startUTC) --end \(endUTC) --trigger \(trigger)，不要自己重新计算整点。"
         switch trigger {
         case "catchup":
@@ -100,6 +107,15 @@ public struct AnalysisJob: Sendable {
     }
     public func runAnalysis(windowHours: Int, trigger: String, anchor: Date = Date(), timeout: TimeInterval = Defaults.analysisTimeout) async -> AnalysisOutcome {
         await run(Self.analysisPrompt(windowHours: windowHours, trigger: trigger, tool: tool, anchor: anchor), timeout: timeout)
+    }
+
+    /// The hourly analyzer alone, no LLM review: pulls the logs and writes one record per hour.
+    public func fetchLogs(windowHours: Int, trigger: String, anchor: Date) async -> AnalysisOutcome {
+        let (start, end) = Self.frozenSpan(windowHours: windowHours, anchor: anchor)
+        let r = await runner.run("python3", [Self.hourlyScript, "--start", start, "--end", end, "--trigger", trigger],
+                                 stdin: nil, cwd: serverRepoPath, timeout: Defaults.analysisTimeout)
+        return AnalysisOutcome(ok: r.ok, exitCode: r.exitCode, timedOut: r.timedOut,
+                               resultText: r.ok ? r.stdout : r.stderr, sessionId: nil)
     }
 
     public func runDailySummary(day: String, start: Date, end: Date) async -> AnalysisOutcome {

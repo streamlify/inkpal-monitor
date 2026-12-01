@@ -106,6 +106,13 @@ final class AppState {
         run(hours: hours, trigger: lastEnd != nil && hours > monitorIntervalHours ? "catchup" : "scheduled")
     }
     func runNow() { run(hours: 1, trigger: "manual") }
+    // The hourly script alone, no LLM: brings coverage up to the last complete hour (or re-fetches it).
+    // Written as scheduled/catchup, not manual, so the records count as hourly coverage.
+    func fetchNow() {
+        let owed = Scheduler.missedHours(now: Date(), lastRun: RunStore.scheduledCoverageWatermark(dir: Paths.runsDir))
+        let hours = min(max(owed, 1), 24)
+        run(hours: hours, trigger: hours > 1 ? "catchup" : "scheduled", fetchOnly: true)
+    }
     // open a visible Terminal running the analysis live (decoupled from the headless gate; skill writes the RunRecord)
     func analyzeInTerminal() { TerminalLauncher.analyze(hours: 1, repoPath: serverRepoPath, tool: analysisTool) }
     var localDashboardURL: URL? { serverPort.map { URL(string: "http://127.0.0.1:\($0)/")! } }
@@ -113,23 +120,27 @@ final class AppState {
     var cloudDashboardURL: URL? { dashboardURL.isEmpty ? nil : URL(string: dashboardURL) }
     func openCloudDashboard() { if let u = cloudDashboardURL { NSWorkspace.shared.open(u) } }
 
-    private func run(hours: Int, trigger: String) {
+    private func run(hours: Int, trigger: String, fetchOnly: Bool = false) {
+        let byUser = trigger == "manual" || fetchOnly
         guard phase != .running else {
-            if trigger == "manual" { summary = "Busy — please wait…" }
+            if byUser { summary = "Busy — please wait…" }
             return
         }
         Task {
-            guard await gate.tryAcquire() else { if trigger == "manual" { summary = "Busy — please wait…" }; return }
+            guard await gate.tryAcquire() else { if byUser { summary = "Busy — please wait…" }; return }
             defer { Task { await gate.release() } }
             let started = Date()
             phase = .running
             let tool = analysisTool
-            summary = trigger == "catchup" ? "Catching up with \(tool.displayName)… (\(hours)h)" : "Analyzing with \(tool.displayName)… (\(hours)h window)"
+            summary = fetchOnly ? "Fetching logs… (\(hours)h)"
+                : trigger == "catchup" ? "Catching up with \(tool.displayName)… (\(hours)h)" : "Analyzing with \(tool.displayName)… (\(hours)h window)"
             let job = makeJob(tool)
             // Freeze the span anchor BEFORE the run: the prompt embeds the exact --start/--end derived
             // from it, and acceptance below checks the SAME hours — a run straddling an hour boundary
             // can't be judged against a shifted span.
-            let o = await job.runAnalysis(windowHours: hours, trigger: trigger, anchor: started)
+            let o = fetchOnly
+                ? await job.fetchLogs(windowHours: hours, trigger: trigger, anchor: started)
+                : await job.runAnalysis(windowHours: hours, trigger: trigger, anchor: started)
             // Acceptance: an automatic batch owes `hours` specific clock-hour records — require ALL of
             // them fresh on disk, so a partial batch reads as failure and the gap-aware watermark re-owes
             // the missing hours on the next tick. Manual runs keep the any-fresh-record check (their

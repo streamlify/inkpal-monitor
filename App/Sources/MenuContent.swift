@@ -23,6 +23,7 @@ struct MenuContent: View {
             }
         }
         Divider()
+        Button("Fetch logs now (no AI)") { state.fetchNow() }
         Button("Analyze now (last 1h)") { state.runNow() }
         Button("Analyze in Terminal") { state.analyzeInTerminal() }
         Divider()
