@@ -50,9 +50,9 @@ public struct AnalysisJob: Sendable {
     public static func analysisPrompt(windowHours: Int, trigger: String, tool: AnalysisTool, anchor: Date = Date()) -> String {
         let toolInstructions = switch tool {
         case .claudeCode:
-            "运行 inkpal-error-analysis skill"
+            "运行 IP_Error_Analysis skill"
         case .codex:
-            "先完整读取并遵循 .claude/skills/inkpal-error-analysis/SKILL.md，然后按该 skill 执行分析"
+            "先完整读取并遵循 .claude/skills/IP_Error_Analysis/SKILL.md，然后按该 skill 执行分析"
         }
         let fmt = ISO8601DateFormatter()
         let spanEnd = Scheduler.hourStart(anchor)
@@ -67,7 +67,7 @@ public struct AnalysisJob: Sendable {
         // ID convention: hourly IDs use the analyzed natural hour's local start timestamp
         // (YYYY-MM-DDTHH00), and window.startUTC/endUTC cover [hour start, next hour).
         let autoSpan = " 窗口已冻结为 \(startUTC) → \(endUTC)（最近 \(windowHours) 个已结束的完整自然小时）——"
-            + "直接把这两个值传给技能内脚本：python3 .claude/skills/inkpal-error-analysis/scripts/analyze_hourly.py"
+            + "直接把这两个值传给技能内脚本：python3 .claude/skills/IP_Error_Analysis/scripts/analyze_hourly.py"
             + " --start \(startUTC) --end \(endUTC) --trigger \(trigger)，不要自己重新计算整点。"
         switch trigger {
         case "catchup":

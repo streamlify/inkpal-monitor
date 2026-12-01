@@ -40,7 +40,7 @@ final class ClaudeJobTests: XCTestCase {
         XCTAssertEqual(c.exe, "codex")
         XCTAssertEqual(c.cwd, "/repo")
         XCTAssertEqual(c.args, ["--ask-for-approval", "never", "exec", "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=medium", "--cd", "/repo", "--sandbox", "danger-full-access", "-"])
-        XCTAssertTrue(c.stdin!.contains(".claude/skills/inkpal-error-analysis/SKILL.md"))
+        XCTAssertTrue(c.stdin!.contains(".claude/skills/IP_Error_Analysis/SKILL.md"))
         XCTAssertTrue(c.stdin!.contains("RunRecord"))
     }
 
